@@ -15,15 +15,19 @@ def application() -> DemoApplication:
 def test_import_and_analysis_work_end_to_end(
     application: DemoApplication, context: AnalysisContext, public_lines: list[str]
 ) -> None:
-    source = InMemorySource([json.loads(line) for line in public_lines])
-    summary = import_source(source, application.adapter)
-    assert len(summary.accepted) == 12
+    records = [json.loads(line) for line in public_lines]
+    first = import_source(InMemorySource(records), application.adapter)
+    second = import_source(InMemorySource(records), application.adapter)
+    assert len(first.accepted) == 12 and not first.errors
+    assert len(second.duplicate) == 12 and not second.accepted and not second.errors
 
-    for submission_id in summary.accepted:
+    for submission_id in first.accepted:
+        original = application.repository.get(submission_id)
         for name in ("length", "template"):
             report = application.analysis_service.run(submission_id, name, context)
             assert report.analyzer_id == name
             assert report.submission_id == submission_id
+            assert application.repository.get(submission_id) == original
 
 def test_in_memory_source_replaces_file_source(public_lines: list[str], tmp_path: Path) -> None:
     path = tmp_path / "submissions.jsonl"

@@ -3,7 +3,7 @@ import copy
 import pytest
 
 from school_lab.analyzers import Analyzer, LengthAnalyzer, TemplateAnalyzer, template_ranges
-from school_lab.hashing import submission_hash
+from school_lab.hashing import stable_hash, submission_hash
 from school_lab.models import AnalysisContext, Submission
 from school_lab.parser import parse_submission
 
@@ -29,6 +29,7 @@ def test_report_matches_submission_and_analyzer(
     assert report.analyzer_id == analyzer.analyzer_id
     assert report.analyzer_version == analyzer.analyzer_version
     assert report.findings
+    assert report.config_hash == stable_hash(context.config_payload())
 
 def test_evidence_points_to_existing_lines(
     analyzer: Analyzer, submission: Submission, context: AnalysisContext
