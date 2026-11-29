@@ -30,15 +30,23 @@ pip install -e ".[dev]"
 pytest
 ```
  
-Ожидаемый результат: `31 passed`.
+Ожидаемый результат: `56 passed`.
 
-## Запуск импорта тестовых данных
+## Запуск
 
 Файл `data/submissions.jsonl` содержит 12 учебных сдач (одна JSON-запись в строке).
-Из корня проекта:
+Из корня репозитория, при активном окружении:
 
 ```
-python -c "from school_lab.adapters import SubmissionAdapter; from school_lab.repositories import InMemorySubmissionRepository; from school_lab.services import SubmissionService; print(SubmissionAdapter(SubmissionService(InMemorySubmissionRepository())).import_file('data/submissions.jsonl'))"
+python -m school_lab
 ```
 
-Ожидаемый результат: `ImportReport(accepted=['sub-001', ..., 'sub-012'], duplicate=[], errors=[])`.
+Команда читает `data/assignments.json` и `data/submissions.jsonl`, принимает сдачи и запускает
+оба анализатора для каждой принятой сдачи. Первая строка вывода:
+`Принято: 12, дубликатов: 0, ошибок: 0`, далее по две строки с результатами на каждую сдачу.
+
+## Правила импорта и анализа
+* JSONL: одна запись в строке. Повреждённая или пустая строка попадает в отчёт импорта с кодом invalid_json и номером строки, остальные строки обрабатываются.
+* Дубликат и конфликт: тот же submission_id и то же содержимое даёт duplicate, то же id и другое содержимое даёт ошибку conflict, сохранённая сдача не перезаписывается.
+* LengthAnalyzer считает непустые строки text и code. Он не оценивает качество решения.
+* TemplateAnalyzer ищет подряд идущие строки разрешённого шаблона, совпадение только точное (без нормализации пробелов и отступов). Номера строк в evidence относятся к исходному коду. Совпадение с шаблоном считается допустимым; нечёткое сходство не проверяется.
