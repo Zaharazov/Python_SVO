@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "assignments": [
+    {
+      "assignment_id": "squares",
+      "title": "Сумма квадратов неотрицательных чисел",
+      "requirements": [
+        "Функция solve принимает последовательность целых чисел",
+        "Возвращает сумму квадратов элементов, больших или равных нулю"
+      ],
+      "templates": [
+        {
+          "template_id": "iterable",
+          "version": "1",
+          "source": "from typing import Iterable\n",
+          "matching": "exact_lines",
+          "origin": "условия/notebook.ipynb: TEMPLATE"
+        }
+      ]
+    },
+    {
+      "assignment_id": "other-task",
+      "title": "Контрольное другое задание: сумма квадратов неотрицательных чисел",
+      "requirements": [
+        "Функция solve принимает последовательность целых чисел",
+        "Возвращает сумму квадратов элементов, больших или равных нулю"
+      ],
+      "templates": [
+        {
+          "template_id": "iterable",
+          "version": "1",
+          "source": "from typing import Iterable\n",
+          "matching": "exact_lines",
+          "origin": "Шаблон контрольной записи для проверки фильтрации по assignment_id"
+        }
+      ]
+    }
+  ]
+}

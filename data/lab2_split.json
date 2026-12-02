@@ -1,0 +1,50 @@
+{
+  "tuning": {
+    "family_ids": [
+      "tuning-family-0",
+      "tuning-family-1",
+      "tuning-family-2"
+    ],
+    "submission_ids": [
+      "tuning-0-0",
+      "tuning-0-1",
+      "tuning-0-2",
+      "tuning-0-3",
+      "tuning-0-4",
+      "tuning-1-0",
+      "tuning-1-1",
+      "tuning-1-2",
+      "tuning-1-3",
+      "tuning-1-4",
+      "tuning-2-0",
+      "tuning-2-1",
+      "tuning-2-2",
+      "tuning-2-3",
+      "tuning-2-4"
+    ]
+  },
+  "evaluation": {
+    "family_ids": [
+      "evaluation-family-0",
+      "evaluation-family-1",
+      "evaluation-family-2"
+    ],
+    "submission_ids": [
+      "evaluation-0-0",
+      "evaluation-0-1",
+      "evaluation-0-2",
+      "evaluation-0-3",
+      "evaluation-0-4",
+      "evaluation-1-0",
+      "evaluation-1-1",
+      "evaluation-1-2",
+      "evaluation-1-3",
+      "evaluation-1-4",
+      "evaluation-2-0",
+      "evaluation-2-1",
+      "evaluation-2-2",
+      "evaluation-2-3",
+      "evaluation-2-4"
+    ]
+  }
+}

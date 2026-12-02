@@ -1,0 +1,14 @@
+{
+  "method": "token-jaccard",
+  "implementation_version": "1",
+  "shingle_size": 3,
+  "drop_comments": true,
+  "drop_service_tokens": true,
+  "normalize_names": false,
+  "template_policy": "exact-line-windows-v1",
+  "syntax_error_policy": "invalid_source",
+  "empty_union_score": null,
+  "same_assignment_only": true,
+  "exclude_same_student": true,
+  "top_k": 3
+}
