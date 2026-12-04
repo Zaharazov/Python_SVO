@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from ..errors import SubmissionError
 from ..hashing import stable_hash
 from ..sources import JSONLSource
+from .benchmark import run_benchmark
 from .configuration import load_assignments, load_config
 from .features import InvalidSource
 from .models import Identifier, Submission
@@ -42,7 +43,25 @@ def _parser() -> argparse.ArgumentParser:
         else:
             command.add_argument("--submission-id", required=True)
             command.add_argument("--k", type=int)
+    benchmark = commands.add_parser("benchmark")
+    benchmark.add_argument("--sizes", type=int, nargs="+", default=[10, 30, 100])
+    benchmark.add_argument("--repeats", type=int, default=3)
+    benchmark.add_argument("--config", type=Path, default=Path("data/lab2_config.json"))
+    benchmark.add_argument("--output", type=Path, required=True)
     return parser
+
+def _write_output(path: Path, rows: Iterator[dict[str, object]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            for row in rows:
+                stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 def _provenance(repository: InMemorySubmissionRepository, identifier: str) -> dict[str, object]:
     submission = repository.get(identifier)
@@ -90,6 +109,14 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     summary = {"accepted": 0, "duplicates": 0, "errors": 0, "comparisons": 0}
     try:
+        if args.command == "benchmark":
+            if args.output.resolve() == args.config.resolve():
+                raise ValueError("Выходной файл не должен совпадать с входным")
+            config = load_config(args.config)
+            result = run_benchmark(config, sizes=args.sizes, repeats=args.repeats)
+            _write_output(args.output, iter([result]))
+            print(json.dumps({"sizes": args.sizes, "repeats": args.repeats}))
+            return 0
         inputs = [args.corpus, args.assignments, args.config]
         if args.command == "compare":
             inputs.append(args.pairs)
@@ -130,18 +157,7 @@ def main(argv: list[str] | None = None) -> int:
             output = iter([row])
         else:
             output = _compare_pairs(args.pairs, service, repository, summary)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output.parent, delete=False) as stream:
-                temporary = Path(stream.name)
-                for row in output:
-                    row["analyzer_config"] = config.model_dump()
-                    stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-            temporary.replace(args.output)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        _write_output(args.output, ({**row, "analyzer_config": config.model_dump()} for row in output))
         print(json.dumps(summary, ensure_ascii=False))
         return 1 if summary["errors"] else 0
     except (OSError, SubmissionError, ValidationError, KeyError, ValueError) as exc:
