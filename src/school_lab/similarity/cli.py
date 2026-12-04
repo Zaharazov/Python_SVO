@@ -1,0 +1,149 @@
+import argparse
+import json
+import sys
+import tempfile
+from collections.abc import Iterator
+from dataclasses import asdict
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from ..errors import SubmissionError
+from ..hashing import stable_hash
+from ..sources import JSONLSource
+from .configuration import load_assignments, load_config
+from .features import InvalidSource
+from .models import Identifier, Submission
+from .repositories import InMemorySubmissionRepository
+from .service import ComparisonService
+from .sources import SubmissionSource
+
+class PairRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    left: Identifier
+    right: Identifier
+    split: Identifier | None = None
+    derivation_relation: bool | None = None
+    template_only: bool | None = None
+    rationale: str | None = None
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m school_lab.similarity")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("compare", "top-k"):
+        command = commands.add_parser(name)
+        command.add_argument("--corpus", type=Path, required=True)
+        command.add_argument("--assignments", type=Path, default=Path("data/lab2_assignments.json"))
+        command.add_argument("--config", type=Path, default=Path("data/lab2_config.json"))
+        command.add_argument("--output", type=Path, required=True)
+        if name == "compare":
+            command.add_argument("--pairs", type=Path, required=True)
+        else:
+            command.add_argument("--submission-id", required=True)
+            command.add_argument("--k", type=int)
+    return parser
+
+def _provenance(repository: InMemorySubmissionRepository, identifier: str) -> dict[str, object]:
+    submission = repository.get(identifier)
+    if submission is None:
+        raise KeyError(f"Сдача не найдена: {identifier}")
+    template = repository.assignments.get_template(
+        submission.assignment_id, submission.template_id, submission.template_version,
+    )
+    return {
+        "submission_id": identifier,
+        "source_hash": stable_hash(submission.source),
+        "template": template.model_dump() if template is not None else None,
+    }
+
+def _compare_pairs(
+    path: Path, service: ComparisonService, repository: InMemorySubmissionRepository,
+    summary: dict[str, int],
+) -> Iterator[dict[str, object]]:
+    with JSONLSource(path).open() as records:
+        for record in records:
+            pair = None
+            try:
+                if record.error is not None:
+                    raise record.error
+                pair = PairRequest.model_validate(record.raw)
+                result = service.compare(pair.left, pair.right)
+                summary["comparisons"] += 1
+                yield {
+                    "left": pair.left, "right": pair.right,
+                    **asdict(result),
+                    "left_provenance": _provenance(repository, pair.left),
+                    "right_provenance": _provenance(repository, pair.right),
+                }
+            except (SubmissionError, ValidationError, KeyError, ValueError) as exc:
+                summary["errors"] += 1
+                yield {
+                    "line_no": record.line_no,
+                    "left": pair.left if pair is not None else None,
+                    "right": pair.right if pair is not None else None,
+                    "status": "invalid_source" if isinstance(exc, InvalidSource) else "error",
+                    "score": None, "evidence": [], "message": str(exc),
+                }
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    summary = {"accepted": 0, "duplicates": 0, "errors": 0, "comparisons": 0}
+    try:
+        inputs = [args.corpus, args.assignments, args.config]
+        if args.command == "compare":
+            inputs.append(args.pairs)
+        if args.output.resolve() in {path.resolve() for path in inputs}:
+            raise ValueError("Выходной файл не должен совпадать с входным")
+        config = load_config(args.config)
+        catalog = load_assignments(args.assignments)
+        repository = InMemorySubmissionRepository(catalog)
+        with SubmissionSource(args.corpus).open() as records:
+            for record in records:
+                try:
+                    if record.error is not None:
+                        raise record.error
+                    if record.submission is None:
+                        raise ValueError("Отсутствует сдача")
+                    status = repository.add(record.submission)
+                    summary["accepted" if status == "accepted" else "duplicates"] += 1
+                except SubmissionError as exc:
+                    summary["errors"] += 1
+                    print(json.dumps({"line_no": record.line_no, "code": exc.code, "message": str(exc)}, ensure_ascii=False), file=sys.stderr)
+
+        def template_for(submission: Submission) -> str:
+            template = catalog.get_template(submission.assignment_id, submission.template_id, submission.template_version)
+            return template.source if template is not None else ""
+
+        service = ComparisonService(
+            repository, n=config.shingle_size, evidence_limit=config.evidence_limit,
+            implementation_version=config.implementation_version, template_resolver=template_for,
+        )
+        if args.command == "top-k":
+            result = service.top_k(args.submission_id, k=config.top_k if args.k is None else args.k)
+            summary["comparisons"] = result.comparisons
+            summary["errors"] += sum(issue.status == "invalid_source" for issue in result.issues)
+            row = asdict(result)
+            row["query_provenance"] = _provenance(repository, result.query_id)
+            for match in row["matches"]:
+                match["provenance"] = _provenance(repository, match["submission_id"])
+            output = iter([row])
+        else:
+            output = _compare_pairs(args.pairs, service, repository, summary)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.output.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                for row in output:
+                    row["analyzer_config"] = config.model_dump()
+                    stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+            temporary.replace(args.output)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+        print(json.dumps(summary, ensure_ascii=False))
+        return 1 if summary["errors"] else 0
+    except (OSError, SubmissionError, ValidationError, KeyError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2

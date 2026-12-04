@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -41,6 +41,7 @@ class ComparisonService:
     def __init__(
         self, repository: SubmissionRepository, n: int = 3, evidence_limit: int = 3,
         *, cache: ComparisonCache | None = None, implementation_version: str = "1",
+        template_resolver: Callable[[Submission], str] | None = None,
     ) -> None:
         if n < 1:
             raise ValueError("n должен быть положительным")
@@ -51,8 +52,9 @@ class ComparisonService:
         self.evidence_limit = evidence_limit
         self.cache = cache if cache is not None else InMemoryComparisonCache()
         self.implementation_version = implementation_version
+        self.template_resolver = template_resolver
 
-    def _compare(self, left: str, right: str, template: str) -> ComparisonResult:
+    def _compare(self, left: str, right: str, template: str, right_template: str) -> ComparisonResult:
         config: dict[str, object] = {
             "method": "token-jaccard",
             "implementation_version": self.implementation_version,
@@ -60,15 +62,31 @@ class ComparisonService:
             "evidence_limit": self.evidence_limit,
             "template_policy": "exact-line-windows-v1",
             "template": template,
+            "right_template": right_template,
         }
         key = pair_comparison_key(left, right, config)
         result = self.cache.get(key)
         if result is None:
             result = compare_sources(
                 left, right, template=template, n=self.n, evidence_limit=self.evidence_limit,
+                right_template=right_template,
             )
             self.cache.set(key, result)
         return result
+
+    def _template(self, submission: Submission, fallback: str) -> str:
+        return self.template_resolver(submission) if self.template_resolver is not None else fallback
+
+    def compare(self, left_id: str, right_id: str, *, template: str = "") -> ComparisonResult:
+        left = self.repository.get(left_id)
+        right = self.repository.get(right_id)
+        if left is None or right is None:
+            raise KeyError(f"Сдача не найдена: {left_id if left is None else right_id}")
+        if not eligible(left, right):
+            raise ValueError("Нужны разные сдачи разных студентов одного задания")
+        return self._compare(
+            left.source, right.source, self._template(left, template), self._template(right, template),
+        )
 
     def top_k(self, submission_id: str, k: int = 3, *, template: str = "") -> TopKResult:
         if k < 1:
@@ -77,6 +95,7 @@ class ComparisonService:
         if query is None:
             raise KeyError(f"Сдача не найдена: {submission_id}")
         source_tokens(query.source)
+        query_template = self._template(query, template)
         ranked = []
         issues = []
         comparisons = 0
@@ -85,7 +104,9 @@ class ComparisonService:
                 continue
             comparisons += 1
             try:
-                result = self._compare(query.source, candidate.source, template)
+                result = self._compare(
+                    query.source, candidate.source, query_template, self._template(candidate, template),
+                )
             except InvalidSource as exc:
                 issues.append(CandidateIssue(candidate.submission_id, "invalid_source", str(exc)))
                 continue

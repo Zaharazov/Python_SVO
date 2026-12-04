@@ -137,3 +137,12 @@ def test_prepared_pairs_have_valid_score_and_original_evidence() -> None:
                     o.feature == e.feature and (o.start_line, o.end_line) == lines
                     for o in occurrences(row["source"], template=template)
                 )
+
+def test_each_side_can_exclude_its_own_template() -> None:
+    left = "import math\nx = 1\n"
+    right = "import sys\nx = 1\n"
+    result = compare_sources(left, right, template="import math\n", right_template="import sys\n")
+    assert result.score == 1.0
+    assert result.left_template_lines == result.right_template_lines == (1,)
+    assert result.template == "import math\n" and result.right_template == "import sys\n"
+    assert result.evidence[0].left_lines == result.evidence[0].right_lines == (2, 2)

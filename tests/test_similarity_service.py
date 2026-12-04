@@ -257,3 +257,36 @@ def test_comment_change_refreshes_evidence_even_when_score_is_unchanged() -> Non
     assert first.score == second.score == 1.0
     assert first.evidence[0].right_lines == (1, 1)
     assert second.evidence[0].right_lines == (2, 2)
+
+def test_public_compare_uses_cache_and_domain_filters() -> None:
+    service = ComparisonService(MemoryRepository([
+        submission("query"), submission("candidate"), submission("repeat", student="query"),
+        submission("other", assignment="other-task"),
+    ]))
+    with patch("school_lab.similarity.service.compare_sources", wraps=compare_sources) as compare:
+        result = service.compare("query", "candidate")
+        assert service.compare("query", "candidate") == result
+        assert compare.call_count == 1
+    assert result.score == 1.0
+    for identifier in ("query", "repeat", "other"):
+        with pytest.raises(ValueError):
+            service.compare("query", identifier)
+    with pytest.raises(KeyError):
+        service.compare("query", "missing")
+
+def test_per_submission_templates_are_used_by_compare_top_k_and_cache() -> None:
+    repository = MemoryRepository([
+        submission("query", "import math\nx = 1\n"),
+        submission("candidate", "import sys\nx = 1\n"),
+    ])
+    templates = {"query": "import math\n", "candidate": "import sys\n"}
+    service = ComparisonService(repository, template_resolver=lambda s: templates[s.submission_id])
+    with patch("school_lab.similarity.service.compare_sources", wraps=compare_sources) as compare:
+        result = service.compare("query", "candidate")
+        assert result.score == 1.0
+        assert service.top_k("query").matches[0].comparison == result
+        assert compare.call_count == 1
+        templates["candidate"] = ""
+        changed = service.compare("query", "candidate")
+        assert compare.call_count == 2
+        assert changed.score < 1.0

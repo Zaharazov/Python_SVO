@@ -18,6 +18,7 @@ class ComparisonResult:
     template: str
     left_template_lines: tuple[int, ...]
     right_template_lines: tuple[int, ...]
+    right_template: str = ""
 
 def jaccard(a: Set[Hashable], b: Set[Hashable]) -> float | None:
     intersection_size = len(a & b)
@@ -51,9 +52,11 @@ def evidence_for(
 
 def compare_sources(
     left: str, right: str, template: str = "", n: int = 3, evidence_limit: int = 3,
+    *, right_template: str | None = None,
 ) -> ComparisonResult:
+    right_template = template if right_template is None else right_template
     a = occurrences(left, template=template, n=n)
-    b = occurrences(right, template=template, n=n)
+    b = occurrences(right, template=right_template, n=n)
     score = jaccard(frozenset(o.feature for o in a), frozenset(o.feature for o in b))
     return ComparisonResult(
         score=score,
@@ -61,5 +64,6 @@ def compare_sources(
         evidence=_evidence(a, b, evidence_limit),
         template=template,
         left_template_lines=tuple(sorted(template_lines(left, template))),
-        right_template_lines=tuple(sorted(template_lines(right, template))),
+        right_template_lines=tuple(sorted(template_lines(right, right_template))),
+        right_template=right_template,
     )

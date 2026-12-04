@@ -1,0 +1,160 @@
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from school_lab.similarity.cli import main
+
+DATA = Path(__file__).parent.parent / "data"
+
+def arguments(tmp_path: Path, command: str = "compare") -> list[str]:
+    args = [command, "--corpus", str(DATA / "lab2_submissions.jsonl"),
+            "--assignments", str(DATA / "lab2_assignments.json"),
+            "--config", str(DATA / "lab2_config.json"),
+            "--output", str(tmp_path / "result.jsonl")]
+    if command == "compare":
+        args += ["--pairs", str(DATA / "lab2_pairs.jsonl")]
+    else:
+        args += ["--submission-id", "tuning-0-0"]
+    return args
+
+def read_output(tmp_path: Path) -> list[dict]:
+    return [json.loads(line) for line in (tmp_path / "result.jsonl").read_text(encoding="utf-8").splitlines()]
+
+def test_compare_exports_all_prepared_pairs(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    assert main(arguments(tmp_path)) == 0
+    rows = read_output(tmp_path)
+    assert len(rows) == 204
+    exact = next(r for r in rows if (r["left"], r["right"]) == ("tuning-0-0", "tuning-0-1"))
+    assert exact["score"] == 1.0 and exact["evidence"]
+    assert exact["left_provenance"]["template"]["version"] == "1"
+    assert len(exact["left_provenance"]["source_hash"]) == 64
+    assert exact["analyzer_config"]["shingle_size"] == 3
+    summary = json.loads(capsys.readouterr().out)
+    assert summary == {"accepted": 30, "duplicates": 0, "errors": 0, "comparisons": 204}
+
+def test_top_k_uses_config_and_excludes_query_and_same_student(tmp_path: Path) -> None:
+    assert main(arguments(tmp_path, "top-k")) == 0
+    result, = read_output(tmp_path)
+    assert result["query_id"] == "tuning-0-0"
+    assert len(result["matches"]) == 3
+    assert not {m["submission_id"] for m in result["matches"]} & {"tuning-0-0", "tuning-0-4"}
+    assert result["query_provenance"]["template"]["template_id"] == "iterable"
+    assert all(m["provenance"]["source_hash"] for m in result["matches"])
+
+def test_module_entry_point(tmp_path: Path) -> None:
+    result = subprocess.run([sys.executable, "-m", "school_lab.similarity", *arguments(tmp_path, "top-k"), "--k", "1"], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert len(read_output(tmp_path)[0]["matches"]) == 1
+
+def test_bad_import_record_is_reported_and_valid_records_are_processed(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    corpus = tmp_path / "corpus.jsonl"
+    valid = (DATA / "lab2_submissions.jsonl").read_text(encoding="utf-8")
+    corpus.write_text('{broken\n' + valid, encoding="utf-8")
+    args = arguments(tmp_path, "top-k")
+    args[args.index("--corpus") + 1] = str(corpus)
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.err)["line_no"] == 1
+    assert json.loads(captured.out)["accepted"] == 30
+    assert read_output(tmp_path)[0]["matches"]
+
+def test_duplicate_and_conflict_do_not_overwrite_submission(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    rows = [json.loads(line) for line in (DATA / "lab2_submissions.jsonl").read_text(encoding="utf-8").splitlines()]
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text(''.join(json.dumps(r) + '\n' for r in rows + [rows[0], {**rows[0], "source": "changed = 1\n"}]), encoding="utf-8")
+    args = arguments(tmp_path, "top-k")
+    args[args.index("--corpus") + 1] = str(corpus)
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["duplicates"] == 1
+    assert json.loads(captured.err)["code"] == "conflict"
+    assert read_output(tmp_path)[0]["matches"][0]["comparison"]["score"] == 1.0
+
+def test_pair_errors_are_exported_and_reading_continues(tmp_path: Path) -> None:
+    pairs = tmp_path / "pairs.jsonl"
+    pairs.write_text('{broken\n' + json.dumps({"left": "missing", "right": "tuning-0-1"}) + '\n' + json.dumps({"left": "tuning-0-0", "right": "tuning-0-4"}) + '\n' + json.dumps({"left": "tuning-0-0", "right": "tuning-0-1"}) + '\n', encoding="utf-8")
+    args = arguments(tmp_path)
+    args[args.index("--pairs") + 1] = str(pairs)
+    assert main(args) == 1
+    rows = read_output(tmp_path)
+    assert [r["status"] for r in rows] == ["error", "error", "error", "ok"]
+    assert [r["line_no"] for r in rows[:3]] == [1, 2, 3]
+    assert rows[-1]["score"] == 1.0
+
+def test_empty_and_invalid_sources_have_explicit_results(tmp_path: Path) -> None:
+    original = json.loads((DATA / "lab2_submissions.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    rows = [{**original, "submission_id": sid, "student_id": sid, "source": source}
+            for sid, source in [("a", ""), ("b", ""), ("bad", "def broken(:\n")]]
+    corpus, pairs = tmp_path / "corpus.jsonl", tmp_path / "pairs.jsonl"
+    corpus.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding="utf-8")
+    pairs.write_text(json.dumps({"left": "a", "right": "b"}) + '\n' + json.dumps({"left": "a", "right": "bad"}) + '\n', encoding="utf-8")
+    args = arguments(tmp_path)
+    args[args.index("--corpus") + 1] = str(corpus)
+    args[args.index("--pairs") + 1] = str(pairs)
+    assert main(args) == 1
+    first, second = read_output(tmp_path)
+    assert first["status"] == "insufficient_data" and first["score"] is None
+    assert second["status"] == "invalid_source" and second["score"] is None
+
+@pytest.mark.parametrize("option,value", [("--k", "0"), ("--submission-id", "missing")])
+def test_fatal_top_k_error_does_not_create_output(tmp_path: Path, option: str, value: str) -> None:
+    args = arguments(tmp_path, "top-k")
+    if option in args:
+        args[args.index(option) + 1] = value
+    else:
+        args += [option, value]
+    assert main(args) == 2
+    assert not (tmp_path / "result.jsonl").exists()
+
+def test_input_cannot_be_overwritten(tmp_path: Path) -> None:
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text("keep input", encoding="utf-8")
+    args = arguments(tmp_path)
+    args[args.index("--corpus") + 1] = str(corpus)
+    args[args.index("--output") + 1] = str(corpus)
+    assert main(args) == 2
+    assert corpus.read_text(encoding="utf-8") == "keep input"
+
+def test_configuration_error_does_not_create_output(tmp_path: Path) -> None:
+    config = tmp_path / "config.json"
+    config.write_text('{"method": "ast"}', encoding="utf-8")
+    args = arguments(tmp_path)
+    args[args.index("--config") + 1] = str(config)
+    assert main(args) == 2
+    assert not (tmp_path / "result.jsonl").exists()
+
+def test_missing_pair_file_does_not_destroy_previous_output(tmp_path: Path) -> None:
+    output = tmp_path / "result.jsonl"
+    output.write_text("previous result", encoding="utf-8")
+    args = arguments(tmp_path)
+    args[args.index("--pairs") + 1] = str(tmp_path / "missing.jsonl")
+    assert main(args) == 2
+    assert output.read_text(encoding="utf-8") == "previous result"
+    assert list(tmp_path.iterdir()) == [output]
+
+def test_different_template_versions_are_exported_with_own_provenance(tmp_path: Path) -> None:
+    assignments = json.loads((DATA / "lab2_assignments.json").read_text(encoding="utf-8"))
+    templates = assignments["assignments"][0]["templates"]
+    templates[0]["source"] = "import math\n"
+    templates.append({**templates[0], "version": "2", "source": "import sys\n"})
+    catalog = tmp_path / "assignments.json"
+    catalog.write_text(json.dumps(assignments), encoding="utf-8")
+    original = json.loads((DATA / "lab2_submissions.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    corpus = tmp_path / "corpus.jsonl"
+    rows = [{**original, "submission_id": sid, "student_id": sid, "source": source, "template_version": version}
+            for sid, source, version in [("a", "import math\nx = 1\n", "1"), ("b", "import sys\nx = 1\n", "2")]]
+    corpus.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding="utf-8")
+    pairs = tmp_path / "pairs.jsonl"
+    pairs.write_text(json.dumps({"left": "a", "right": "b"}) + '\n', encoding="utf-8")
+    args = arguments(tmp_path)
+    for option, path in [("--corpus", corpus), ("--pairs", pairs), ("--assignments", catalog)]:
+        args[args.index(option) + 1] = str(path)
+    assert main(args) == 0
+    result, = read_output(tmp_path)
+    assert result["score"] == 1.0
+    assert result["left_provenance"]["template"]["version"] == "1"
+    assert result["right_provenance"]["template"]["version"] == "2"
+    assert result["evidence"][0]["left_lines"] == result["evidence"][0]["right_lines"] == [2, 2]
