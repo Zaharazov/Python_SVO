@@ -1,9 +1,11 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from school_lab.similarity.cache import InMemoryComparisonCache
 from school_lab.similarity.comparison import compare_sources
 from school_lab.similarity.features import InvalidSource, features
 from school_lab.similarity.models import Submission
@@ -164,3 +166,94 @@ def test_prepared_corpus_matches_full_enumeration() -> None:
         assert [(m.submission_id, m.comparison.score) for m in result.matches] == reference[:3]
         assert result.comparisons == comparisons
         assert result.issues == ()
+
+def test_repeated_search_reuses_pair_result_but_applies_current_k() -> None:
+    service = ComparisonService(MemoryRepository([
+        submission("query"), submission("a"), submission("b", "y = 2\n"),
+    ]))
+    with patch("school_lab.similarity.service.compare_sources", wraps=compare_sources) as compare:
+        first = service.top_k("query", k=1)
+        assert compare.call_count == 2
+        second = service.top_k("query", k=2)
+        assert compare.call_count == 2
+    assert first.matches == second.matches[:1]
+    assert len(second.matches) == 2
+    assert first.comparisons == second.comparisons == 2
+
+@pytest.mark.parametrize("changed_id", ["query", "candidate"])
+def test_changed_content_with_same_id_is_recomputed(changed_id: str) -> None:
+    repository = MemoryRepository([submission("query"), submission("candidate")])
+    service = ComparisonService(repository)
+    with patch("school_lab.similarity.service.compare_sources", wraps=compare_sources) as compare:
+        assert service.top_k("query").matches[0].comparison.score == 1.0
+        repository.items[changed_id] = submission(changed_id, "y = 2\n")
+        result = service.top_k("query")
+        assert compare.call_count == 2
+        assert result.matches[0].comparison.score == 0.0
+
+@pytest.mark.parametrize("options", [{"n": 1}, {"evidence_limit": 0}, {"implementation_version": "2"}])
+def test_shared_cache_respects_analyzer_options(options: dict[str, object]) -> None:
+    repository = MemoryRepository([submission("query"), submission("candidate")])
+    cache = InMemoryComparisonCache()
+    with patch("school_lab.similarity.service.compare_sources", wraps=compare_sources) as compare:
+        ComparisonService(repository, cache=cache).top_k("query")
+        changed = ComparisonService(repository, cache=cache, **options)
+        result = changed.top_k("query")
+        assert compare.call_count == 2
+        assert changed.top_k("query") == result
+        assert compare.call_count == 2
+
+def test_changing_template_recomputes_result() -> None:
+    template = "from typing import Iterable\n"
+    service = ComparisonService(MemoryRepository([
+        submission("query", template + "x = 1\n"),
+        submission("candidate", template + "y = 2\n"),
+    ]))
+    with patch("school_lab.similarity.service.compare_sources", wraps=compare_sources) as compare:
+        first = service.top_k("query")
+        second = service.top_k("query", template=template)
+        assert compare.call_count == 2
+    assert first.matches[0].comparison.score > 0
+    assert second.matches[0].comparison.score == 0.0
+
+def test_reverse_query_preserves_evidence_direction() -> None:
+    service = ComparisonService(MemoryRepository([
+        submission("left", "x = 1\n"), submission("right", "# comment\nx = 1\n"),
+    ]))
+    with patch("school_lab.similarity.service.compare_sources", wraps=compare_sources) as compare:
+        forward = service.top_k("left").matches[0].comparison
+        backward = service.top_k("right").matches[0].comparison
+        assert compare.call_count == 2
+        assert service.top_k("left").matches[0].comparison == forward
+        assert service.top_k("right").matches[0].comparison == backward
+        assert compare.call_count == 2
+    assert forward.evidence[0].left_lines == backward.evidence[0].right_lines == (1, 1)
+    assert forward.evidence[0].right_lines == backward.evidence[0].left_lines == (2, 2)
+
+def test_insufficient_data_result_is_cached() -> None:
+    service = ComparisonService(MemoryRepository([submission("query", ""), submission("empty", "")]))
+    with patch("school_lab.similarity.service.compare_sources", wraps=compare_sources) as compare:
+        first = service.top_k("query")
+        assert service.top_k("query") == first
+        assert compare.call_count == 1
+    assert first.issues[0].status == "insufficient_data"
+
+def test_added_candidate_and_changed_student_are_not_hidden_by_cache() -> None:
+    repository = MemoryRepository([submission("query"), submission("candidate")])
+    service = ComparisonService(repository)
+    service.top_k("query")
+    repository.items["candidate"] = submission("candidate", student="query")
+    repository.items["new"] = submission("new")
+    result = service.top_k("query")
+    assert [match.submission_id for match in result.matches] == ["new"]
+    assert result.comparisons == 1
+
+def test_comment_change_refreshes_evidence_even_when_score_is_unchanged() -> None:
+    repository = MemoryRepository([submission("query"), submission("candidate")])
+    service = ComparisonService(repository)
+    first = service.top_k("query").matches[0].comparison
+    repository.items["candidate"] = submission("candidate", "# comment\nx = 1\n")
+    second = service.top_k("query").matches[0].comparison
+    assert first.score == second.score == 1.0
+    assert first.evidence[0].right_lines == (1, 1)
+    assert second.evidence[0].right_lines == (2, 2)

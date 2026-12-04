@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from .cache import ComparisonCache, InMemoryComparisonCache, pair_comparison_key
 from .comparison import ComparisonResult, compare_sources
 from .features import InvalidSource, source_tokens
 from .models import Submission
@@ -39,6 +40,7 @@ def eligible(a: Submission, b: Submission) -> bool:
 class ComparisonService:
     def __init__(
         self, repository: SubmissionRepository, n: int = 3, evidence_limit: int = 3,
+        *, cache: ComparisonCache | None = None, implementation_version: str = "1",
     ) -> None:
         if n < 1:
             raise ValueError("n должен быть положительным")
@@ -47,6 +49,26 @@ class ComparisonService:
         self.repository = repository
         self.n = n
         self.evidence_limit = evidence_limit
+        self.cache = cache if cache is not None else InMemoryComparisonCache()
+        self.implementation_version = implementation_version
+
+    def _compare(self, left: str, right: str, template: str) -> ComparisonResult:
+        config: dict[str, object] = {
+            "method": "token-jaccard",
+            "implementation_version": self.implementation_version,
+            "n": self.n,
+            "evidence_limit": self.evidence_limit,
+            "template_policy": "exact-line-windows-v1",
+            "template": template,
+        }
+        key = pair_comparison_key(left, right, config)
+        result = self.cache.get(key)
+        if result is None:
+            result = compare_sources(
+                left, right, template=template, n=self.n, evidence_limit=self.evidence_limit,
+            )
+            self.cache.set(key, result)
+        return result
 
     def top_k(self, submission_id: str, k: int = 3, *, template: str = "") -> TopKResult:
         if k < 1:
@@ -63,10 +85,7 @@ class ComparisonService:
                 continue
             comparisons += 1
             try:
-                result = compare_sources(
-                    query.source, candidate.source, template=template,
-                    n=self.n, evidence_limit=self.evidence_limit,
-                )
+                result = self._compare(query.source, candidate.source, template)
             except InvalidSource as exc:
                 issues.append(CandidateIssue(candidate.submission_id, "invalid_source", str(exc)))
                 continue
