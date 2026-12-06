@@ -2,9 +2,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from ..hashing import stable_hash
 from .cache import ComparisonCache, InMemoryComparisonCache, pair_comparison_key
 from .comparison import ComparisonResult, compare_sources
-from .features import InvalidSource, source_tokens
+from .features import InvalidSource, features, source_tokens, template_lines
+from .index import TokenIndex
 from .models import Submission
 
 class SubmissionRepository(Protocol):
@@ -29,6 +31,7 @@ class TopKResult:
     matches: tuple[CandidateMatch, ...]
     issues: tuple[CandidateIssue, ...]
     comparisons: int
+    index_version: str | None = None
 
 def eligible(a: Submission, b: Submission) -> bool:
     return (
@@ -88,13 +91,72 @@ class ComparisonService:
             left.source, right.source, self._template(left, template), self._template(right, template),
         )
 
-    def top_k(self, submission_id: str, k: int = 3, *, template: str = "") -> TopKResult:
+    def _top_k_indexed(self, query: Submission, k: int, fallback: str) -> TopKResult:
+        query_template = self._template(query, fallback)
+        query_features = features(query.source, template=query_template, n=self.n)
+        values = {query.submission_id: query_features}
+        templates = {query.submission_id: query_template}
+        corpus = {query.submission_id: query.model_dump()}
+        candidates: dict[str, Submission] = {}
+        issues = []
+        for candidate in self.repository.iter_by_assignment(query.assignment_id):
+            if not eligible(query, candidate):
+                continue
+            corpus[candidate.submission_id] = candidate.model_dump()
+            candidate_template = self._template(candidate, fallback)
+            templates[candidate.submission_id] = candidate_template
+            try:
+                candidate_features = features(candidate.source, template=candidate_template, n=self.n)
+            except InvalidSource as exc:
+                issues.append(CandidateIssue(candidate.submission_id, "invalid_source", str(exc)))
+                continue
+            candidates[candidate.submission_id] = candidate
+            values[candidate.submission_id] = candidate_features
+        index = TokenIndex(values, config={
+            "method": "token-jaccard", "implementation_version": self.implementation_version,
+            "n": self.n, "template_policy": "exact-line-windows-v1", "templates": templates,
+        }, corpus_hash=stable_hash(corpus))
+        selected = index.candidate_ids(query.submission_id)
+        ranked = []
+        for identifier in sorted(selected):
+            candidate = candidates[identifier]
+            result = self._compare(query.source, candidate.source, query_template, templates[identifier])
+            ranked.append(CandidateMatch(identifier, result))
+        ranked.sort(key=lambda hit: (-(hit.comparison.score or 0.0), hit.submission_id))
+        zero_candidates = []
+        for identifier in sorted(candidates.keys() - selected):
+            if not query_features and not values[identifier]:
+                issues.append(CandidateIssue(identifier, "insufficient_data", "Пустое объединение признаков"))
+            else:
+                zero_candidates.append(identifier)
+        for identifier in zero_candidates[:max(0, k - len(ranked))]:
+            candidate = candidates[identifier]
+            candidate_template = templates[identifier]
+            ranked.append(CandidateMatch(identifier, ComparisonResult(
+                score=0.0, status="ok", evidence=(), template=query_template,
+                left_template_lines=tuple(sorted(template_lines(query.source, query_template))),
+                right_template_lines=tuple(sorted(template_lines(candidate.source, candidate_template))),
+                right_template=candidate_template,
+            )))
+        return TopKResult(
+            query.submission_id, tuple(ranked[:k]),
+            tuple(sorted(issues, key=lambda issue: issue.submission_id)), len(selected), index.version,
+        )
+
+    def top_k(
+        self, submission_id: str, k: int = 3, *, template: str = "",
+        strategy: Literal["full", "indexed"] = "full",
+    ) -> TopKResult:
+        if strategy not in ("full", "indexed"):
+            raise ValueError("Неизвестная стратегия поиска")
         if k < 1:
             raise ValueError("k должен быть положительным")
         query = self.repository.get(submission_id)
         if query is None:
             raise KeyError(f"Сдача не найдена: {submission_id}")
         source_tokens(query.source)
+        if strategy == "indexed":
+            return self._top_k_indexed(query, k, template)
         query_template = self._template(query, template)
         ranked = []
         issues = []

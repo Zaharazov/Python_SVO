@@ -290,3 +290,75 @@ def test_per_submission_templates_are_used_by_compare_top_k_and_cache() -> None:
         changed = service.compare("query", "candidate")
         assert compare.call_count == 2
         assert changed.score < 1.0
+
+@pytest.mark.parametrize("query_source", ["x=1\n", "", "x\n"])
+@pytest.mark.parametrize("k", [1, 3, 10])
+def test_indexed_search_preserves_matches_and_issues(query_source: str, k: int) -> None:
+    repository = MemoryRepository([
+        submission("query", query_source), submission("copy", "x=1\n"),
+        submission("zero-a", "y=2\n"), submission("zero-b", "z=3\n"),
+        submission("empty", ""), submission("broken", "def broken(:\n"),
+        submission("repeat", "def broken(:\n", student="query"),
+        submission("other", "def broken(:\n", assignment="other-task"),
+    ])
+    service = ComparisonService(repository)
+    full = service.top_k("query", k=k)
+    indexed = service.top_k("query", k=k, strategy="indexed")
+    assert indexed.matches == full.matches
+    assert indexed.issues == full.issues
+    assert indexed.index_version and full.index_version is None
+    assert indexed.comparisons <= full.comparisons
+
+def test_indexed_search_scores_only_positive_candidates() -> None:
+    service = ComparisonService(MemoryRepository([
+        submission("query"), submission("copy"), submission("zero-a", "y=2\n"),
+        submission("zero-b", "z=3\n"),
+    ]))
+    with patch("school_lab.similarity.service.compare_sources", wraps=compare_sources) as compare:
+        result = service.top_k("query", k=3, strategy="indexed")
+        assert compare.call_count == result.comparisons == 1
+    assert [m.submission_id for m in result.matches] == ["copy", "zero-a", "zero-b"]
+    assert [m.comparison.score for m in result.matches] == [1.0, 0.0, 0.0]
+
+def test_indexed_search_respects_each_submission_template() -> None:
+    templates = {"query": "import math\n", "candidate": "import sys\n", "zero": "import sys\n"}
+    service = ComparisonService(MemoryRepository([
+        submission("query", "import math\nx=1\n"),
+        submission("candidate", "import sys\nx=1\n"),
+        submission("zero", "import sys\ny=2\n"),
+    ]), template_resolver=lambda s: templates[s.submission_id])
+    full = service.top_k("query")
+    indexed = service.top_k("query", strategy="indexed")
+    assert indexed.matches == full.matches
+    assert indexed.matches[-1].comparison.right_template_lines == (1,)
+
+def test_index_version_is_stable_across_repository_order() -> None:
+    items = [submission("query"), submission("b"), submission("a", "y=2\n")]
+    forward = ComparisonService(MemoryRepository(items)).top_k("query", strategy="indexed")
+    backward = ComparisonService(MemoryRepository(list(reversed(items)))).top_k("query", strategy="indexed")
+    assert forward == backward
+
+def test_indexed_search_with_no_candidates() -> None:
+    result = ComparisonService(MemoryRepository([submission("query")])).top_k("query", strategy="indexed")
+    assert result.matches == result.issues == ()
+    assert result.comparisons == 0 and result.index_version
+
+def test_indexed_search_rejects_invalid_query() -> None:
+    service = ComparisonService(MemoryRepository([submission("query", "def broken(:\n")]))
+    with pytest.raises(InvalidSource):
+        service.top_k("query", strategy="indexed")
+
+def test_unknown_search_strategy_is_rejected() -> None:
+    with pytest.raises(ValueError, match="стратегия"):
+        ComparisonService(MemoryRepository([submission("query")])).top_k("query", strategy="unknown")
+
+def test_prepared_corpus_indexed_and_full_search_are_equivalent() -> None:
+    data = Path(__file__).parent.parent / "data"
+    corpus = [Submission.model_validate_json(line) for line in (data / "lab2_submissions.jsonl").read_text(encoding="utf-8").splitlines()]
+    service = ComparisonService(MemoryRepository(corpus))
+    for query in corpus:
+        full = service.top_k(query.submission_id, k=50, template="from typing import Iterable\n")
+        indexed = service.top_k(query.submission_id, k=50, template="from typing import Iterable\n", strategy="indexed")
+        assert indexed.matches == full.matches
+        assert indexed.issues == full.issues
+        assert indexed.comparisons <= full.comparisons

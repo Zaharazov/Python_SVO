@@ -43,6 +43,7 @@ def _parser() -> argparse.ArgumentParser:
         else:
             command.add_argument("--submission-id", required=True)
             command.add_argument("--k", type=int)
+            command.add_argument("--strategy", choices=("full", "indexed"), default="full")
     benchmark = commands.add_parser("benchmark")
     benchmark.add_argument("--sizes", type=int, nargs="+", default=[10, 30, 100])
     benchmark.add_argument("--repeats", type=int, default=3)
@@ -147,10 +148,14 @@ def main(argv: list[str] | None = None) -> int:
             implementation_version=config.implementation_version, template_resolver=template_for,
         )
         if args.command == "top-k":
-            result = service.top_k(args.submission_id, k=config.top_k if args.k is None else args.k)
+            result = service.top_k(
+                args.submission_id, k=config.top_k if args.k is None else args.k,
+                strategy=args.strategy,
+            )
             summary["comparisons"] = result.comparisons
             summary["errors"] += sum(issue.status == "invalid_source" for issue in result.issues)
             row = asdict(result)
+            row["strategy"] = args.strategy
             row["query_provenance"] = _provenance(repository, result.query_id)
             for match in row["matches"]:
                 match["provenance"] = _provenance(repository, match["submission_id"])

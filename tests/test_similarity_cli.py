@@ -158,3 +158,38 @@ def test_different_template_versions_are_exported_with_own_provenance(tmp_path: 
     assert result["left_provenance"]["template"]["version"] == "1"
     assert result["right_provenance"]["template"]["version"] == "2"
     assert result["evidence"][0]["left_lines"] == result["evidence"][0]["right_lines"] == [2, 2]
+
+def test_indexed_top_k_exports_strategy_and_index_version(tmp_path: Path) -> None:
+    args = arguments(tmp_path, "top-k")
+    assert main(args + ["--strategy", "full"]) == 0
+    full, = read_output(tmp_path)
+    assert main(args + ["--strategy", "indexed"]) == 0
+    indexed, = read_output(tmp_path)
+    assert indexed["strategy"] == "indexed" and full["strategy"] == "full"
+    assert len(indexed["index_version"]) == 64
+    assert full["index_version"] is None
+    assert indexed["matches"] == full["matches"]
+    assert indexed["issues"] == full["issues"]
+    assert indexed["comparisons"] <= full["comparisons"]
+
+def test_indexed_cli_reports_invalid_candidate_and_keeps_zero_candidate(tmp_path: Path) -> None:
+    original = json.loads((DATA / "lab2_submissions.jsonl").read_text(encoding="utf-8").splitlines()[0])
+    corpus = tmp_path / "corpus.jsonl"
+    rows = [{**original, "submission_id": sid, "student_id": sid, "source": source}
+            for sid, source in [("query", "x=1\n"), ("zero", "y=2\n"), ("bad", "def broken(:\n")]]
+    corpus.write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding="utf-8")
+    args = arguments(tmp_path, "top-k")
+    args[args.index("--corpus") + 1] = str(corpus)
+    args[args.index("--submission-id") + 1] = "query"
+    assert main(args + ["--strategy", "indexed"]) == 1
+    result, = read_output(tmp_path)
+    assert result["matches"][0]["submission_id"] == "zero"
+    assert result["matches"][0]["comparison"]["score"] == 0.0
+    assert result["issues"][0]["status"] == "invalid_source"
+    assert result["comparisons"] == 0
+
+def test_invalid_strategy_is_rejected_by_cli(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit) as error:
+        main(arguments(tmp_path, "top-k") + ["--strategy", "unknown"])
+    assert error.value.code == 2
+    assert not (tmp_path / "result.jsonl").exists()
