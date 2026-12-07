@@ -10,9 +10,11 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ..errors import SubmissionError
 from ..hashing import stable_hash
+from ..parser import decode_json
 from ..sources import JSONLSource
 from .benchmark import run_benchmark
 from .configuration import load_assignments, load_config
+from .diagnostics import run_diagnostics
 from .experiments import run_experiment
 from .features import InvalidSource
 from .models import Identifier, Submission
@@ -65,6 +67,9 @@ def _parser() -> argparse.ArgumentParser:
     retrieval.add_argument("--assignments", type=Path, default=Path("data/lab2_assignments.json"))
     retrieval.add_argument("--config", type=Path, default=Path("data/lab2_config.json"))
     retrieval.add_argument("--output", type=Path, required=True)
+    diagnostics = commands.add_parser("diagnostics")
+    diagnostics.add_argument("--evaluation", type=Path, required=True)
+    diagnostics.add_argument("--output", type=Path, required=True)
     return parser
 
 def _write_output(path: Path, rows: Iterator[dict[str, object]]) -> None:
@@ -126,6 +131,13 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     summary = {"accepted": 0, "duplicates": 0, "errors": 0, "comparisons": 0}
     try:
+        if args.command == "diagnostics":
+            if args.output.resolve() == args.evaluation.resolve():
+                raise ValueError("Выходной файл не должен совпадать с входным")
+            result = run_diagnostics(decode_json(args.evaluation.read_text(encoding="utf-8")))
+            _write_output(args.output, iter([result]))
+            print(json.dumps(result["summary"]))
+            return 0
         if args.command == "retrieval-experiment":
             inputs = [args.corpus, args.assignments, args.config]
             if args.output.resolve() in {path.resolve() for path in inputs}:

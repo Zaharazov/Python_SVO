@@ -258,3 +258,31 @@ def test_retrieval_experiment_cli_cannot_overwrite_input(tmp_path: Path) -> None
     args[args.index("--output") + 1] = str(config_path)
     assert main(args) == 2
     assert config_path.read_text(encoding="utf-8") == original
+
+def test_diagnostics_cli_uses_saved_evaluation_without_changing_it(tmp_path: Path) -> None:
+    args = arguments(tmp_path)
+    args[0] = "evaluate"
+    assert main(args + ["--split", str(DATA / "lab2_split.json")]) == 0
+    evaluation_path = tmp_path / "result.jsonl"
+    original = evaluation_path.read_bytes()
+    evaluation = json.loads(original)
+    output = tmp_path / "diagnostics.json"
+    assert main(["diagnostics", "--evaluation", str(evaluation_path), "--output", str(output)]) == 0
+    result = json.loads(output.read_text(encoding="utf-8"))
+    assert result["threshold"] == evaluation["threshold"]
+    assert result["summary"] == {"cases": 3, "baseline_errors": 2, "ablation_errors": 1}
+    assert evaluation_path.read_bytes() == original
+
+def test_diagnostics_cli_rejects_missing_threshold_without_overwriting_output(tmp_path: Path) -> None:
+    evaluation_path = tmp_path / "evaluation.json"
+    evaluation_path.write_text('{}', encoding="utf-8")
+    output = tmp_path / "diagnostics.json"
+    output.write_text("previous result", encoding="utf-8")
+    assert main(["diagnostics", "--evaluation", str(evaluation_path), "--output", str(output)]) == 2
+    assert output.read_text(encoding="utf-8") == "previous result"
+
+def test_diagnostics_cli_cannot_overwrite_evaluation(tmp_path: Path) -> None:
+    path = tmp_path / "evaluation.json"
+    path.write_text("keep input", encoding="utf-8")
+    assert main(["diagnostics", "--evaluation", str(path), "--output", str(path)]) == 2
+    assert path.read_text(encoding="utf-8") == "keep input"
