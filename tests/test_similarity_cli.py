@@ -193,3 +193,37 @@ def test_invalid_strategy_is_rejected_by_cli(tmp_path: Path) -> None:
         main(arguments(tmp_path, "top-k") + ["--strategy", "unknown"])
     assert error.value.code == 2
     assert not (tmp_path / "result.jsonl").exists()
+
+def test_evaluate_command_saves_threshold_metrics_and_errors(tmp_path: Path) -> None:
+    args = arguments(tmp_path)
+    args[0] = "evaluate"
+    args += ["--split", str(DATA / "lab2_split.json")]
+    assert main(args) == 0
+    report, = read_output(tmp_path)
+    assert report["threshold"] is not None
+    assert report["evaluation_metrics"]["abstention_rate"] == 0.0
+    assert {"tp", "fp", "fn", "tn", "precision", "recall_defined", "f1_defined"} <= report["evaluation_metrics"].keys()
+    assert sum(len(rows) for rows in report["results"].values()) == 204
+    assert "errors" in report and "corpus_hash" in report
+
+def test_evaluate_rejects_leakage_without_overwriting_output(tmp_path: Path) -> None:
+    split = json.loads((DATA / "lab2_split.json").read_text(encoding="utf-8"))
+    split["evaluation"]["family_ids"].append(split["tuning"]["family_ids"][0])
+    path = tmp_path / "split.json"
+    path.write_text(json.dumps(split), encoding="utf-8")
+    output = tmp_path / "result.jsonl"
+    output.write_text("previous result", encoding="utf-8")
+    args = arguments(tmp_path)
+    args[0] = "evaluate"
+    assert main(args + ["--split", str(path)]) == 2
+    assert output.read_text(encoding="utf-8") == "previous result"
+
+def test_evaluate_cannot_overwrite_split_file(tmp_path: Path) -> None:
+    path = tmp_path / "split.json"
+    original = (DATA / "lab2_split.json").read_text(encoding="utf-8")
+    path.write_text(original, encoding="utf-8")
+    args = arguments(tmp_path)
+    args[0] = "evaluate"
+    args[args.index("--output") + 1] = str(path)
+    assert main(args + ["--split", str(path)]) == 2
+    assert path.read_text(encoding="utf-8") == original

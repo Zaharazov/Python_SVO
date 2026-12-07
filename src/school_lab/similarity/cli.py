@@ -13,6 +13,7 @@ from ..hashing import stable_hash
 from ..sources import JSONLSource
 from .benchmark import run_benchmark
 from .configuration import load_assignments, load_config
+from .experiments import run_experiment
 from .features import InvalidSource
 from .models import Identifier, Submission
 from .repositories import InMemorySubmissionRepository
@@ -49,6 +50,13 @@ def _parser() -> argparse.ArgumentParser:
     benchmark.add_argument("--repeats", type=int, default=3)
     benchmark.add_argument("--config", type=Path, default=Path("data/lab2_config.json"))
     benchmark.add_argument("--output", type=Path, required=True)
+    evaluate = commands.add_parser("evaluate")
+    evaluate.add_argument("--corpus", type=Path, required=True)
+    evaluate.add_argument("--pairs", type=Path, required=True)
+    evaluate.add_argument("--split", type=Path, default=Path("data/lab2_split.json"))
+    evaluate.add_argument("--assignments", type=Path, default=Path("data/lab2_assignments.json"))
+    evaluate.add_argument("--config", type=Path, default=Path("data/lab2_config.json"))
+    evaluate.add_argument("--output", type=Path, required=True)
     return parser
 
 def _write_output(path: Path, rows: Iterator[dict[str, object]]) -> None:
@@ -110,6 +118,14 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     summary = {"accepted": 0, "duplicates": 0, "errors": 0, "comparisons": 0}
     try:
+        if args.command == "evaluate":
+            inputs = [args.corpus, args.pairs, args.split, args.assignments, args.config]
+            if args.output.resolve() in {path.resolve() for path in inputs}:
+                raise ValueError("Выходной файл не должен совпадать с входным")
+            result = run_experiment(args.corpus, args.pairs, args.split, load_assignments(args.assignments), load_config(args.config))
+            _write_output(args.output, iter([result]))
+            print(json.dumps({"threshold": result["threshold"], "evaluation_metrics": result["evaluation_metrics"]}))
+            return 0
         if args.command == "benchmark":
             if args.output.resolve() == args.config.resolve():
                 raise ValueError("Выходной файл не должен совпадать с входным")
