@@ -17,6 +17,7 @@ from .experiments import run_experiment
 from .features import InvalidSource
 from .models import Identifier, Submission
 from .repositories import InMemorySubmissionRepository
+from .retrieval_experiment import run_retrieval_experiment
 from .service import ComparisonService
 from .sources import SubmissionSource
 
@@ -57,6 +58,13 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--assignments", type=Path, default=Path("data/lab2_assignments.json"))
     evaluate.add_argument("--config", type=Path, default=Path("data/lab2_config.json"))
     evaluate.add_argument("--output", type=Path, required=True)
+    retrieval = commands.add_parser("retrieval-experiment")
+    retrieval.add_argument("--corpus", type=Path, required=True)
+    retrieval.add_argument("--submission-id", nargs="+")
+    retrieval.add_argument("--repeats", type=int, default=3)
+    retrieval.add_argument("--assignments", type=Path, default=Path("data/lab2_assignments.json"))
+    retrieval.add_argument("--config", type=Path, default=Path("data/lab2_config.json"))
+    retrieval.add_argument("--output", type=Path, required=True)
     return parser
 
 def _write_output(path: Path, rows: Iterator[dict[str, object]]) -> None:
@@ -118,6 +126,14 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     summary = {"accepted": 0, "duplicates": 0, "errors": 0, "comparisons": 0}
     try:
+        if args.command == "retrieval-experiment":
+            inputs = [args.corpus, args.assignments, args.config]
+            if args.output.resolve() in {path.resolve() for path in inputs}:
+                raise ValueError("Выходной файл не должен совпадать с входным")
+            result = run_retrieval_experiment(args.corpus, load_assignments(args.assignments), load_config(args.config), args.submission_id, args.repeats)
+            _write_output(args.output, iter([result]))
+            print(json.dumps({"candidate_recall": result["candidate_recall"], "speedup_full_over_indexed": result["speedup_full_over_indexed"]}))
+            return 0
         if args.command == "evaluate":
             inputs = [args.corpus, args.pairs, args.split, args.assignments, args.config]
             if args.output.resolve() in {path.resolve() for path in inputs}:

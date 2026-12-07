@@ -227,3 +227,34 @@ def test_evaluate_cannot_overwrite_split_file(tmp_path: Path) -> None:
     args[args.index("--output") + 1] = str(path)
     assert main(args + ["--split", str(path)]) == 2
     assert path.read_text(encoding="utf-8") == original
+
+def test_retrieval_experiment_cli_exports_recall_timings_and_versions(tmp_path: Path) -> None:
+    args = arguments(tmp_path, "top-k")
+    args[0] = "retrieval-experiment"
+    assert main(args) == 0
+    result, = read_output(tmp_path)
+    assert result["candidate_recall"] == 1.0
+    assert result["query_ids"] == ["tuning-0-0"]
+    assert result["top_k_equivalent"]
+    assert len(result["service"]["full"]["seconds_runs"]) == 3
+    assert result["index_versions_by_query"]["tuning-0-0"]
+
+def test_retrieval_experiment_cli_preserves_output_on_invalid_query(tmp_path: Path) -> None:
+    output = tmp_path / "result.jsonl"
+    output.write_text("previous result", encoding="utf-8")
+    args = arguments(tmp_path, "top-k")
+    args[0] = "retrieval-experiment"
+    args[args.index("--submission-id") + 1] = "missing"
+    assert main(args) == 2
+    assert output.read_text(encoding="utf-8") == "previous result"
+
+def test_retrieval_experiment_cli_cannot_overwrite_input(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.json"
+    original = (DATA / "lab2_config.json").read_text(encoding="utf-8")
+    config_path.write_text(original, encoding="utf-8")
+    args = arguments(tmp_path, "top-k")
+    args[0] = "retrieval-experiment"
+    args[args.index("--config") + 1] = str(config_path)
+    args[args.index("--output") + 1] = str(config_path)
+    assert main(args) == 2
+    assert config_path.read_text(encoding="utf-8") == original
