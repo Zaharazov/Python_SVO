@@ -40,7 +40,7 @@
 
 **Использован Codex (ChatGPT):**
 
-* **Этап А** - ИИ описывает пайплайн для выполнения лабораторной работы. Часть файлов создавалась на основе черновиков от Codex, которые нужно было дополнить или исправить в соответствии с заданием. Другая часть исходно состояла из моего кода, а Codex помог его доработать и исправить.
+* **Этапы А и Б** - ИИ описывает пайплайн для выполнения лабораторной работы. Часть файлов создавалась на основе черновиков от Codex, которые нужно было дополнить или исправить в соответствии с заданием. Другая часть исходно состояла из моего кода, а Codex помог его доработать и исправить.
 
 ### Этап А
 
@@ -57,4 +57,21 @@
 * Черновики для тестов - `test_similarity_features.py`, `test_similarity_comparison.py`, `test_similarity_service.py`
 * Отчетная часть и тестовые данные - `AI_USAGE.md`, `lab2_submissions.jsonl`, `lab2_assignments.json`
 * Черновики основного функционала и их корректировки - `similarity/features.py`, `similarity/comparison.py`, `similarity/service.py`, `similarity/sources.py`, `similarity/cache.py`, `similarity/benchmark.py`
+* Разбор, правки и доработки черновиков Codex
+
+### Этап Б
+
+**Что сделано ИИ:**
+
+* Формирование пайплайна работы
+* Черновики для тестов - `test_similarity_index.py`, `test_similarity_experiments.py`, `test_similarity_retrieval_experiment.py`, `test_similarity_diagnostics.py`, `test_similarity_profiling.py`, `test_similarity_service.py`, `test_similarity_cli.py`
+* Черновики основного функционала и их корректировки - `similarity/experiments.py`, `similarity/diagnostics.py`, `similarity/profiling.py`, `similarity/service.py`, `similarity/cli.py`
+* Отчетная часть - `README.md`
+* Правки моих черновиков
+
+**Что сделано мной:**
+
+* Черновики для тестов - `test_similarity_evaluation.py`, `test_similarity_benchmark.py`
+* Отчетная часть - `AI_USAGE.md`
+* Черновики основного функционала и их корректировки - `similarity/index.py`, `similarity/evaluation.py`, `similarity/retrieval_experiment.py`, `similarity/benchmark.py`
 * Разбор, правки и доработки черновиков Codex
