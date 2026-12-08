@@ -1,4 +1,6 @@
 import platform
+import random
+import tracemalloc
 from collections.abc import Sequence
 from itertools import combinations
 from statistics import median
@@ -77,5 +79,73 @@ def run_benchmark(
         "environment": {"python": platform.python_version(), "platform": platform.platform()},
         "analyzer_config": config.model_dump(),
         "repeats": repeats,
+        "measurements": measurements,
+    }
+
+def run_scaling_benchmark(
+    config: AnalyzerConfig, sizes: Sequence[int] = (100, 1000, 5000),
+    repeats: int = 3, seed: int = 42,
+) -> dict[str, object]:
+    if not sizes or any(type(size) is not int or size < 2 for size in sizes):
+        raise ValueError("Размеры корпусов должны быть целыми числами не меньше 2")
+    if type(repeats) is not int or repeats < 3:
+        raise ValueError("Нужны минимум три повтора")
+    if type(seed) is not int:
+        raise ValueError("Seed должен быть целым числом")
+    if tracemalloc.is_tracing():
+        raise ValueError("Остановите внешнее трассирование памяти перед замерами времени")
+    measurements = []
+    for size in sizes:
+        service, identifiers = _prepare(size, config)
+        query_id = random.Random(seed).choice(identifiers)
+        runs = {strategy: {"seconds_runs": [], "peak_bytes_runs": [], "comparisons_runs": [],
+                           "memory_comparisons_runs": [], "index_versions": set()}
+                for strategy in ("full", "indexed")}
+        results = {}
+        for repeat in range(repeats):
+            for strategy in (("full", "indexed") if repeat % 2 == 0 else ("indexed", "full")):
+                started = perf_counter()
+                result = service.top_k(query_id, k=config.top_k, strategy=strategy)
+                elapsed = perf_counter() - started
+                runs[strategy]["seconds_runs"].append(elapsed)
+                runs[strategy]["comparisons_runs"].append(result.comparisons)
+                if result.index_version is not None:
+                    runs[strategy]["index_versions"].add(result.index_version)
+                results[strategy] = result
+            if results["full"].matches != results["indexed"].matches or results["full"].issues != results["indexed"].issues:
+                raise ValueError("Результаты full и indexed различаются")
+        for strategy in ("full", "indexed"):
+            for _ in range(repeats):
+                tracemalloc.start()
+                try:
+                    memory_service, memory_ids = _prepare(size, config)
+                    result = memory_service.top_k(query_id, k=config.top_k, strategy=strategy)
+                    peak = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+                if result.matches != results["full"].matches or result.issues != results["full"].issues:
+                    raise ValueError("Выдача изменилась в прогоне памяти")
+                runs[strategy]["peak_bytes_runs"].append(peak)
+                runs[strategy]["memory_comparisons_runs"].append(result.comparisons)
+                del memory_service, memory_ids, result
+        for row in runs.values():
+            row["seconds_median"] = median(row["seconds_runs"])
+            row["peak_bytes_median"] = median(row["peak_bytes_runs"])
+            row["index_versions"] = sorted(row["index_versions"])
+        measurements.append({
+            "records": size, "query_id": query_id, "eligible_candidates": size - 1,
+            "top_k_equivalent": True, "strategies": runs,
+            "speedup_full_over_indexed": runs["full"]["seconds_median"] / runs["indexed"]["seconds_median"] if runs["indexed"]["seconds_median"] else None,
+        })
+    return {
+        "scope": "one_fixed_query_per_corpus; not_all_pairs", "cache": "disabled",
+        "time_scope": "service_top_k; corpus_preparation_excluded; indexed_includes_index_build",
+        "memory_scope": "fresh_corpus_preparation_and_service_top_k; existing_interpreter_and_config_excluded",
+        "memory_metric": "tracemalloc_peak_python_allocated_bytes; not_process_RSS",
+        "time_and_memory_separate_runs": True, "synthetic_load_only": True,
+        "generator": "notebook-load-v1: def solve(x): return x + i % 17",
+        "seed": seed, "seed_usage": "fixed_query_selection; corpus_generation_is_deterministic",
+        "repeats": repeats, "analyzer_config": config.model_dump(),
+        "environment": {"python": platform.python_version(), "platform": platform.platform()},
         "measurements": measurements,
     }

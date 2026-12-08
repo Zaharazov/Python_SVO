@@ -286,3 +286,48 @@ def test_diagnostics_cli_cannot_overwrite_evaluation(tmp_path: Path) -> None:
     path.write_text("keep input", encoding="utf-8")
     assert main(["diagnostics", "--evaluation", str(path), "--output", str(path)]) == 2
     assert path.read_text(encoding="utf-8") == "keep input"
+
+def test_profile_cli_saves_function_statistics(tmp_path: Path) -> None:
+    args = arguments(tmp_path, "top-k")
+    args[0] = "profile"
+    assert main(args + ["--limit", "5"]) == 0
+    report, = read_output(tmp_path)
+    assert report["profiler"] == "cProfile" and report["top_k_equivalent"]
+    assert report["query_ids"] == ["tuning-0-0"]
+    assert len(report["profiles"]["indexed"]["top_by_cumulative"]) == 5
+    assert report["profiles"]["full"]["comparisons"] == 28
+
+def test_profile_cli_invalid_query_preserves_output(tmp_path: Path) -> None:
+    output = tmp_path / "result.jsonl"
+    output.write_text("previous result", encoding="utf-8")
+    args = arguments(tmp_path, "top-k")
+    args[0] = "profile"
+    args[args.index("--submission-id") + 1] = "missing"
+    assert main(args) == 2
+    assert output.read_text(encoding="utf-8") == "previous result"
+
+def test_profile_cli_cannot_overwrite_input(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.json"
+    original = (DATA / "lab2_config.json").read_text(encoding="utf-8")
+    config_path.write_text(original, encoding="utf-8")
+    args = arguments(tmp_path, "top-k")
+    args[0] = "profile"
+    args[args.index("--config") + 1] = str(config_path)
+    args[args.index("--output") + 1] = str(config_path)
+    assert main(args) == 2
+    assert config_path.read_text(encoding="utf-8") == original
+
+def test_scaling_benchmark_cli_saves_separate_time_and_memory_runs(tmp_path: Path) -> None:
+    output = tmp_path / "scaling.json"
+    assert main(["scaling-benchmark", "--sizes", "3", "5", "--seed", "42", "--config", str(DATA / "lab2_config.json"), "--output", str(output)]) == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["seed"] == 42 and report["repeats"] == 3
+    assert [r["records"] for r in report["measurements"]] == [3, 5]
+    assert report["time_and_memory_separate_runs"]
+
+def test_scaling_benchmark_cli_cannot_overwrite_config(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    original = (DATA / "lab2_config.json").read_text(encoding="utf-8")
+    path.write_text(original, encoding="utf-8")
+    assert main(["scaling-benchmark", "--config", str(path), "--output", str(path)]) == 2
+    assert path.read_text(encoding="utf-8") == original

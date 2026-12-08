@@ -1,4 +1,5 @@
 import json
+import tracemalloc
 from pathlib import Path
 from unittest.mock import patch
 
@@ -92,3 +93,53 @@ def test_cli_cannot_overwrite_config(tmp_path: Path) -> None:
     config_path.write_text(original, encoding="utf-8")
     assert main(["benchmark", "--config", str(config_path), "--output", str(config_path)]) == 2
     assert config_path.read_text(encoding="utf-8") == original
+
+def test_scaling_counts_single_query_and_records_memory(config: AnalyzerConfig) -> None:
+    report = benchmark.run_scaling_benchmark(config, sizes=[3, 5])
+    assert report["time_and_memory_separate_runs"] and report["cache"] == "disabled"
+    assert [r["eligible_candidates"] for r in report["measurements"]] == [2, 4]
+    for measurement in report["measurements"]:
+        assert measurement["top_k_equivalent"]
+        for strategy, row in measurement["strategies"].items():
+            assert row["comparisons_runs"] == row["memory_comparisons_runs"] == [measurement["records"] - 1] * 3
+            assert len(row["seconds_runs"]) == len(row["peak_bytes_runs"]) == 3
+            assert all(value > 0 for value in row["peak_bytes_runs"])
+            assert row["peak_bytes_median"] == sorted(row["peak_bytes_runs"])[1]
+            assert bool(row["index_versions"]) == (strategy == "indexed")
+    assert not tracemalloc.is_tracing()
+
+def test_scaling_timer_is_not_running_under_tracemalloc(config: AnalyzerConfig) -> None:
+    prepare = benchmark._prepare
+    prepared = []
+    clock_values = iter([0.0, 0.5, 1.0, 1.25, 2.0, 2.25, 3.0, 3.125, 4.0, 4.125, 5.0, 5.0625])
+    def clock():
+        assert not tracemalloc.is_tracing()
+        return next(clock_values)
+    def prepare_corpus(size, settings):
+        prepared.append(tracemalloc.is_tracing())
+        return prepare(size, settings)
+    with patch.object(benchmark, "perf_counter", clock), patch.object(benchmark, "_prepare", prepare_corpus):
+        report = benchmark.run_scaling_benchmark(config, sizes=[2])
+    assert prepared == [False] + [True] * 6
+    row = report["measurements"][0]
+    assert row["strategies"]["full"]["seconds_runs"] == [0.5, 0.125, 0.125]
+    assert row["strategies"]["indexed"]["seconds_runs"] == [0.25, 0.25, 0.0625]
+    assert row["strategies"]["full"]["seconds_median"] == 0.125
+    assert row["strategies"]["indexed"]["seconds_median"] == 0.25
+    assert row["speedup_full_over_indexed"] == 0.5
+
+def test_scaling_memory_tracing_is_stopped_on_failure(config: AnalyzerConfig) -> None:
+    original = benchmark.ComparisonService.top_k
+    def search(service, *args, **kwargs):
+        if tracemalloc.is_tracing():
+            raise RuntimeError("memory run failed")
+        return original(service, *args, **kwargs)
+    with patch.object(benchmark.ComparisonService, "top_k", search):
+        with pytest.raises(RuntimeError, match="memory run failed"):
+            benchmark.run_scaling_benchmark(config, sizes=[2])
+    assert not tracemalloc.is_tracing()
+
+@pytest.mark.parametrize("options", [{"sizes": []}, {"sizes": [1]}, {"sizes": [True]}, {"repeats": 2}, {"seed": True}])
+def test_scaling_rejects_invalid_parameters(config: AnalyzerConfig, options) -> None:
+    with pytest.raises(ValueError):
+        benchmark.run_scaling_benchmark(config, **options)

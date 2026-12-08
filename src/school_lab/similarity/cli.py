@@ -12,12 +12,13 @@ from ..errors import SubmissionError
 from ..hashing import stable_hash
 from ..parser import decode_json
 from ..sources import JSONLSource
-from .benchmark import run_benchmark
+from .benchmark import run_benchmark, run_scaling_benchmark
 from .configuration import load_assignments, load_config
 from .diagnostics import run_diagnostics
 from .experiments import run_experiment
 from .features import InvalidSource
 from .models import Identifier, Submission
+from .profiling import run_profiling
 from .repositories import InMemorySubmissionRepository
 from .retrieval_experiment import run_retrieval_experiment
 from .service import ComparisonService
@@ -70,6 +71,19 @@ def _parser() -> argparse.ArgumentParser:
     diagnostics = commands.add_parser("diagnostics")
     diagnostics.add_argument("--evaluation", type=Path, required=True)
     diagnostics.add_argument("--output", type=Path, required=True)
+    profile = commands.add_parser("profile")
+    profile.add_argument("--corpus", type=Path, required=True)
+    profile.add_argument("--submission-id", nargs="+")
+    profile.add_argument("--limit", type=int, default=20)
+    profile.add_argument("--assignments", type=Path, default=Path("data/lab2_assignments.json"))
+    profile.add_argument("--config", type=Path, default=Path("data/lab2_config.json"))
+    profile.add_argument("--output", type=Path, required=True)
+    scaling = commands.add_parser("scaling-benchmark")
+    scaling.add_argument("--sizes", type=int, nargs="+", default=[100, 1000, 5000])
+    scaling.add_argument("--repeats", type=int, default=3)
+    scaling.add_argument("--seed", type=int, default=42)
+    scaling.add_argument("--config", type=Path, default=Path("data/lab2_config.json"))
+    scaling.add_argument("--output", type=Path, required=True)
     return parser
 
 def _write_output(path: Path, rows: Iterator[dict[str, object]]) -> None:
@@ -131,6 +145,21 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     summary = {"accepted": 0, "duplicates": 0, "errors": 0, "comparisons": 0}
     try:
+        if args.command == "scaling-benchmark":
+            if args.output.resolve() == args.config.resolve():
+                raise ValueError("Выходной файл не должен совпадать с входным")
+            result = run_scaling_benchmark(load_config(args.config), args.sizes, args.repeats, args.seed)
+            _write_output(args.output, iter([result]))
+            print(json.dumps({"sizes": args.sizes, "repeats": args.repeats, "seed": args.seed}))
+            return 0
+        if args.command == "profile":
+            inputs = [args.corpus, args.assignments, args.config]
+            if args.output.resolve() in {path.resolve() for path in inputs}:
+                raise ValueError("Выходной файл не должен совпадать с входным")
+            result = run_profiling(args.corpus, load_assignments(args.assignments), load_config(args.config), args.submission_id, args.limit)
+            _write_output(args.output, iter([result]))
+            print(json.dumps({"profiler": result["profiler"], "queries": len(result["query_ids"]), "top_k_equivalent": result["top_k_equivalent"]}))
+            return 0
         if args.command == "diagnostics":
             if args.output.resolve() == args.evaluation.resolve():
                 raise ValueError("Выходной файл не должен совпадать с входным")
