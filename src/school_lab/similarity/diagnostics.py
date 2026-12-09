@@ -49,6 +49,13 @@ def run_diagnostics(evaluation: dict[str, object]) -> dict[str, object]:
             "origin": "Независимые короткие контрольные фрагменты с одним разрешённым шаблоном; не полные решения задания",
             "explanation": "FP возможен при отключённом исключении шаблона: общий разрешённый фрагмент повышает score. Базовая конфигурация исключает его окна.",
         },
+        {
+            "case_id": "independent_similar_with_template", "derivation_relation": False, "template_only": False,
+            "left_source": prefix + "def solve(values):\n    total = 0\n    for value in values:\n        if value >= 0:\n            total += value * value\n    return total\n",
+            "right_source": prefix + "def solve(values):\n    return sum(value ** 2 for value in values if value >= 0)\n",
+            "origin": "Гипотетический контрольный сценарий: решения через цикл и генератор заданы независимыми, оба используют разрешённый шаблон; это синтетическая разметка, а не установленная история реальных работ",
+            "explanation": "FP возможен и после исключения шаблона: стандартные имя функции, цикл и проверка неотрицательности оставляют общие 3-граммы в разных реализациях. Шаблон исключён штатно; template_only=False, так как совпадения есть и вне него.",
+        },
     ]
     baseline_errors = ablation_errors = 0
     for case in cases:

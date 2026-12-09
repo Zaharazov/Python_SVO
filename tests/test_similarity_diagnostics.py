@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from school_lab.hashing import stable_hash
+from school_lab.similarity.comparison import compare_sources
 from school_lab.similarity.diagnostics import run_diagnostics
 from school_lab.similarity.features import template_lines
 
@@ -23,9 +24,9 @@ def evaluation() -> dict:
         "evaluation_metrics": {"f1_defined": 1.0},
     }
 
-def test_three_cases_are_separate_and_have_known_provenance(evaluation: dict) -> None:
+def test_four_cases_are_separate_and_have_known_provenance(evaluation: dict) -> None:
     result = run_diagnostics(evaluation)
-    assert result["summary"] == {"cases": 3, "baseline_errors": 2, "ablation_errors": 1}
+    assert result["summary"] == {"cases": 4, "baseline_errors": 3, "ablation_errors": 1}
     assert "not_evaluation_metrics" in result["scope"]
     for case in result["cases"]:
         assert case["origin"] and case["explanation"]
@@ -58,6 +59,26 @@ def test_template_ablation_is_explicitly_a_different_configuration(evaluation: d
     assert ablation["configuration"] == "template_exclusion_disabled"
     assert baseline["threshold"] == ablation["threshold"] == evaluation["threshold"]
 
+def test_similar_independent_solutions_trigger_fp_after_template_exclusion(evaluation: dict) -> None:
+    result = run_diagnostics(evaluation)
+    case = next(c for c in result["cases"] if c["case_id"] == "independent_similar_with_template")
+    outcome, = case["outcomes"]
+    assert not case["derivation_relation"] and not case["template_only"]
+    assert case["left_source"] != case["right_source"]
+    assert outcome["configuration"] == "baseline" and outcome["exclude_template"]
+    assert outcome["left_template_lines"] == outcome["right_template_lines"] == (1,)
+    assert outcome["score"] == pytest.approx(8 / 35)
+    assert outcome["score"] >= evaluation["threshold"]
+    assert outcome["review_required"] is True and outcome["error_kind"] == "fp"
+    template = result["allowed_template"]["source"]
+    residual = compare_sources(
+        case["left_source"].removeprefix(template), case["right_source"].removeprefix(template),
+    )
+    assert outcome["score"] == residual.score
+    assert outcome["evidence"]
+    for item in outcome["evidence"]:
+        assert item["left_lines"][0] > 1 and item["right_lines"][0] > 1
+
 def test_input_report_and_threshold_are_not_modified(evaluation: dict) -> None:
     original = copy.deepcopy(evaluation)
     result = run_diagnostics(evaluation)
@@ -68,7 +89,7 @@ def test_input_report_and_threshold_are_not_modified(evaluation: dict) -> None:
 def test_outcomes_are_computed_without_forcing_three_errors(evaluation: dict) -> None:
     evaluation["threshold"] = 1.000001
     result = run_diagnostics(evaluation)
-    assert result["summary"] == {"cases": 3, "baseline_errors": 1, "ablation_errors": 0}
+    assert result["summary"] == {"cases": 4, "baseline_errors": 1, "ablation_errors": 0}
     assert result["threshold"] == 1.000001
 
 def test_evidence_keeps_original_coordinates_and_template_policy(evaluation: dict) -> None:

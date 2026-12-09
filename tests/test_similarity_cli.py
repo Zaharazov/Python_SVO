@@ -270,7 +270,7 @@ def test_diagnostics_cli_uses_saved_evaluation_without_changing_it(tmp_path: Pat
     assert main(["diagnostics", "--evaluation", str(evaluation_path), "--output", str(output)]) == 0
     result = json.loads(output.read_text(encoding="utf-8"))
     assert result["threshold"] == evaluation["threshold"]
-    assert result["summary"] == {"cases": 3, "baseline_errors": 2, "ablation_errors": 1}
+    assert result["summary"] == {"cases": 4, "baseline_errors": 3, "ablation_errors": 1}
     assert evaluation_path.read_bytes() == original
 
 def test_diagnostics_cli_rejects_missing_threshold_without_overwriting_output(tmp_path: Path) -> None:
