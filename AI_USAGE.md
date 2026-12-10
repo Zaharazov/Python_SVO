@@ -75,3 +75,23 @@
 * Отчетная часть - `AI_USAGE.md`
 * Черновики основного функционала и их корректировки - `similarity/index.py`, `similarity/evaluation.py`, `similarity/retrieval_experiment.py`, `similarity/benchmark.py`
 * Разбор, правки и доработки черновиков Codex
+
+## Лабораторная работа 3
+
+**Использован Codex (ChatGPT):**
+
+* **Этап А** - ИИ описывает пайплайн для выполнения лабораторной работы. Большинство файлов создавалось на основе черновиков от Codex, которые нужно было дополнить или исправить в соответствии с заданием.
+
+### Этап А
+
+**Что сделано ИИ:**
+
+* Формирование пайплайна работы
+* Черновики для тестов - `job_helpers.py`, `test_jobs.py`, `test_job_adapters.py`, `test_job_executor.py`, `test_job_service.py`, `test_job_app.py`, `test_job_benchmark.py`
+* Черновики основного функционала и их корректировки - `jobs/__init__.py`, `jobs/models.py`, `jobs/repository.py`, `jobs/adapters.py`, `jobs/executor.py`, `jobs/service.py`, `jobs/app.py`, `jobs/benchmark.py`
+* Отчетная часть - `README.md`
+
+**Что сделано мной:**
+
+* Отчетная часть - `AI_USAGE.md`
+* Разбор, правки и доработки черновиков Codex
