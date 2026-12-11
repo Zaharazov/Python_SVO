@@ -5,6 +5,7 @@ import pytest
 
 from school_lab.jobs.models import AnalysisJob, JobStatus
 from school_lab.jobs.repository import InMemoryJobRepository, JobRepository
+from school_lab.models import AnalysisReport
 
 CREATED = datetime(2026, 12, 9, 12, tzinfo=UTC)
 STARTED = CREATED + timedelta(seconds=1)
@@ -75,8 +76,15 @@ def test_repository_stores_job_and_updates_snapshot(job: AnalysisJob) -> None:
     running = repository.transition(job.job_id, JobStatus.RUNNING, at=STARTED)
     assert repository.get(job.job_id) == running
     assert job.status == JobStatus.PENDING
-    finished = repository.transition(job.job_id, JobStatus.SUCCEEDED, at=FINISHED)
+    report = AnalysisReport("report-1", job.submission_id, job.submission_hash, job.analyzer_id, "1.0",
+                            job.config_hash, (), FINISHED.isoformat(), False)
+    with pytest.raises(ValueError, match="complete"):
+        repository.transition(job.job_id, JobStatus.SUCCEEDED, at=FINISHED)
+    assert repository.get(job.job_id) == running
+    assert repository.get_report(job.job_id) is None
+    finished = repository.complete(job.job_id, report)
     assert repository.get(job.job_id) == finished
+    assert repository.get_report(job.job_id) == report
 
 def test_conflicting_job_does_not_replace_original(job: AnalysisJob) -> None:
     repository = InMemoryJobRepository()
@@ -100,3 +108,10 @@ def test_repository_instances_do_not_share_jobs(job: AnalysisJob) -> None:
     first, second = InMemoryJobRepository(), InMemoryJobRepository()
     first.add(job)
     assert second.get(job.job_id) is None
+
+def test_repository_cannot_insert_finished_job_without_report(job: AnalysisJob) -> None:
+    repository = InMemoryJobRepository()
+    finished = job.transition(JobStatus.RUNNING, at=STARTED).transition(JobStatus.SUCCEEDED, at=FINISHED)
+    with pytest.raises(ValueError):
+        repository.add(finished)
+    assert repository.get(job.job_id) is None

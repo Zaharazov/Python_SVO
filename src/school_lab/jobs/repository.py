@@ -35,11 +35,15 @@ class InMemoryJobRepository:
         return self._items.get(job_id)
 
     def add(self, job: AnalysisJob) -> None:
+        if job.status != JobStatus.PENDING:
+            raise ValueError("Добавить можно только pending-задание")
         if job.job_id in self._items:
             raise ValueError("Идентификатор задания уже сохранён")
         self._items[job.job_id] = job
 
     def transition(self, job_id: str, status: JobStatus, *, at: datetime | None = None) -> AnalysisJob:
+        if status == JobStatus.SUCCEEDED:
+            raise ValueError("Для succeeded требуется complete() с отчётом")
         job = self._items[job_id].transition(status, at=at)
         self._items[job_id] = job
         return job
