@@ -1,13 +1,15 @@
 from datetime import datetime
+from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..analyzers import validate_report
-from ..errors import ErrorCode, SubmissionError
-from ..hashing import submission_hash
+from ..errors import AnalysisFailure, ErrorCode, SubmissionError
+from ..hashing import stable_hash, submission_hash
 from ..jobs.models import AnalysisJob, JobStatus
 from ..jobs.repository import JobError
+from ..jobs.requests import JobRequestResult
 from ..models import AnalysisContext, AnalysisReport, Submission
 from ..services import Acceptance
 from .models import AnalysisJobRow, AnalysisReportRow, SubmissionRow
@@ -40,6 +42,41 @@ class PostgresSubmissionRepository:
 class PostgresJobRepository:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
         self.sessions = sessions
+
+    async def request(
+        self, submission_id: str, analyzer_id: str, context: AnalysisContext, *,
+        requested_by: str, idempotency_key: str,
+    ) -> JobRequestResult:
+        if not requested_by.strip() or not idempotency_key.strip():
+            raise ValueError("Пользователь и ключ идемпотентности обязательны")
+        config_hash = stable_hash(context.config_payload())
+        async with self.sessions.begin() as session:
+            submission = await session.get(SubmissionRow, submission_id, with_for_update=True)
+            if submission is None:
+                raise KeyError(submission_id)
+            value = submission_from_row(submission)
+            if value.assignment_id != context.assignment.assignment_id:
+                raise AnalysisFailure("Требуется контекст соответствующего задания")
+            previous = await session.scalar(select(AnalysisJobRow).where(
+                AnalysisJobRow.requested_by == requested_by, AnalysisJobRow.idempotency_key == idempotency_key,
+            ))
+            if previous is not None:
+                if (previous.submission_hash, previous.analyzer_id, previous.config_hash) != (
+                    submission.submission_hash, analyzer_id, config_hash,
+                ):
+                    raise SubmissionError(ErrorCode.CONFLICT, "idempotency_key", "Ключ уже использован для другой нагрузки")
+                return JobRequestResult(job_from_row(previous), False)
+            last_attempt = await session.scalar(select(func.max(AnalysisJobRow.attempt_no)).where(
+                AnalysisJobRow.submission_id == submission_id,
+                AnalysisJobRow.submission_hash == submission.submission_hash,
+                AnalysisJobRow.analyzer_id == analyzer_id, AnalysisJobRow.config_hash == config_hash,
+            ))
+            job = AnalysisJob(
+                job_id=str(uuid4()), submission_id=submission_id, submission_hash=submission.submission_hash,
+                analyzer_id=analyzer_id, config_hash=config_hash, attempt_no=(last_attempt or 0) + 1,
+            )
+            session.add(job_to_row(job, context, requested_by=requested_by, idempotency_key=idempotency_key))
+        return JobRequestResult(job, True)
 
     async def get(self, job_id: str) -> AnalysisJob | None:
         async with self.sessions() as session:
