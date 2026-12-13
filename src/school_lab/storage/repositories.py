@@ -8,6 +8,7 @@ from ..analyzers import validate_report
 from ..errors import AnalysisFailure, ErrorCode, SubmissionError
 from ..hashing import stable_hash, submission_hash
 from ..jobs.models import AnalysisJob, JobStatus
+from ..jobs.executor import QueueFullError
 from ..jobs.repository import JobError
 from ..jobs.requests import JobRequestResult
 from ..models import AnalysisContext, AnalysisReport, Submission
@@ -45,7 +46,7 @@ class PostgresJobRepository:
 
     async def request(
         self, submission_id: str, analyzer_id: str, context: AnalysisContext, *,
-        requested_by: str, idempotency_key: str,
+        requested_by: str, idempotency_key: str, allow_create: bool = True,
     ) -> JobRequestResult:
         if not requested_by.strip() or not idempotency_key.strip():
             raise ValueError("Пользователь и ключ идемпотентности обязательны")
@@ -66,6 +67,8 @@ class PostgresJobRepository:
                 ):
                     raise SubmissionError(ErrorCode.CONFLICT, "idempotency_key", "Ключ уже использован для другой нагрузки")
                 return JobRequestResult(job_from_row(previous), False)
+            if not allow_create:
+                raise QueueFullError("Очередь анализа заполнена")
             last_attempt = await session.scalar(select(func.max(AnalysisJobRow.attempt_no)).where(
                 AnalysisJobRow.submission_id == submission_id,
                 AnalysisJobRow.submission_hash == submission.submission_hash,
@@ -122,19 +125,81 @@ class PostgresJobRepository:
     async def complete(self, job_id: str, report: AnalysisReport) -> AnalysisJob:
         async with self.sessions.begin() as session:
             row = await self._locked(session, job_id)
-            original = job_from_row(row)
-            submission = await session.get(SubmissionRow, row.submission_id)
-            if submission is None:
-                raise KeyError(row.submission_id)
-            validate_report(report, submission_from_row(submission), context_from_row(row))
-            if (report.submission_hash, report.analyzer_id, report.config_hash) != (
-                original.submission_hash, original.analyzer_id, original.config_hash,
-            ):
-                raise ValueError("Отчёт не соответствует заданию")
-            job = original.transition(JobStatus.SUCCEEDED)
-            self._apply(row, job)
-            session.add(report_to_row(job_id, report))
+            job = await self._complete(session, row, report)
         return job
+
+    async def _complete(self, session: AsyncSession, row: AnalysisJobRow, report: AnalysisReport) -> AnalysisJob:
+        original = job_from_row(row)
+        submission = await session.get(SubmissionRow, row.submission_id)
+        if submission is None:
+            raise KeyError(row.submission_id)
+        validate_report(report, submission_from_row(submission), context_from_row(row))
+        if (report.submission_hash, report.analyzer_id, report.config_hash) != (
+            original.submission_hash, original.analyzer_id, original.config_hash,
+        ):
+            raise ValueError("Отчёт не соответствует заданию")
+        job = original.transition(JobStatus.SUCCEEDED)
+        self._apply(row, job)
+        session.add(report_to_row(row.job_id, report))
+        return job
+
+    async def complete_if_running(self, job_id: str, report: AnalysisReport) -> AnalysisJob:
+        async with self.sessions.begin() as session:
+            row = await self._locked(session, job_id)
+            if row.status != JobStatus.RUNNING:
+                return job_from_row(row)
+            return await self._complete(session, row, report)
+
+    async def start(self, job_id: str) -> AnalysisJob:
+        async with self.sessions.begin() as session:
+            row = await self._locked(session, job_id)
+            job = job_from_row(row)
+            if job.status == JobStatus.PENDING:
+                job = job.transition(JobStatus.RUNNING)
+                self._apply(row, job)
+        return job
+
+    async def stop(self, job_id: str, status: JobStatus, error: JobError | None = None) -> AnalysisJob:
+        if status not in (JobStatus.CANCELLED, JobStatus.FAILED, JobStatus.TIMED_OUT):
+            raise ValueError("Недопустимый статус остановки")
+        async with self.sessions.begin() as session:
+            row = await self._locked(session, job_id)
+            job = job_from_row(row)
+            if job.status in (JobStatus.PENDING, JobStatus.RUNNING):
+                job = job.transition(status)
+                self._apply(row, job)
+                if error is not None:
+                    row.error_code, row.error_message = error.code, error.message
+        return job
+
+    async def get_context(self, job_id: str) -> AnalysisContext:
+        async with self.sessions() as session:
+            row = await session.get(AnalysisJobRow, job_id)
+            if row is None:
+                raise KeyError(job_id)
+            return context_from_row(row)
+
+    async def record_execution_error(self, job_id: str, error: JobError) -> AnalysisJob:
+        async with self.sessions.begin() as session:
+            row = await self._locked(session, job_id)
+            job = job_from_row(row)
+            if job.status in (JobStatus.PENDING, JobStatus.RUNNING):
+                status = JobStatus.CANCELLED if job.status == JobStatus.PENDING else JobStatus.FAILED
+                job = job.transition(status)
+                self._apply(row, job)
+                row.error_code, row.error_message = error.code, error.message
+        return job
+
+    async def recover_interrupted(self) -> None:
+        async with self.sessions.begin() as session:
+            rows = await session.scalars(select(AnalysisJobRow).where(
+                AnalysisJobRow.status.in_([JobStatus.PENDING, JobStatus.RUNNING]),
+            ).with_for_update())
+            for row in rows:
+                status = JobStatus.CANCELLED if row.status == JobStatus.PENDING else JobStatus.FAILED
+                self._apply(row, job_from_row(row).transition(status))
+                row.error_code = "interrupted"
+                row.error_message = "Попытка прервана перезапуском; повторите анализ с новым ключом"
 
     async def fail(self, job_id: str, status: JobStatus, error: JobError) -> AnalysisJob:
         if status not in (JobStatus.FAILED, JobStatus.TIMED_OUT):

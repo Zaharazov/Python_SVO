@@ -14,7 +14,7 @@ class RecordingRepository:
         self.result = result
         self.calls = []
 
-    async def request(self, submission_id, analyzer_id, context, *, requested_by, idempotency_key):
+    async def request(self, submission_id, analyzer_id, context, *, requested_by, idempotency_key, allow_create=True):
         self.calls.append((submission_id, analyzer_id, context, requested_by, idempotency_key))
         return self.result
 

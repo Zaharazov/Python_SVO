@@ -13,7 +13,7 @@ class JobRequestResult:
 class JobRequestRepository(Protocol):
     async def request(
         self, submission_id: str, analyzer_id: str, context: AnalysisContext, *,
-        requested_by: str, idempotency_key: str,
+        requested_by: str, idempotency_key: str, allow_create: bool = True,
     ) -> JobRequestResult: ...
 
 class JobRequestService:
@@ -23,12 +23,12 @@ class JobRequestService:
 
     async def submit(
         self, submission_id: str, analyzer_name: str, context: AnalysisContext, *,
-        requested_by: str, idempotency_key: str,
+        requested_by: str, idempotency_key: str, allow_create: bool = True,
     ) -> JobRequestResult:
         if not requested_by.strip() or not idempotency_key.strip():
             raise ValueError("Пользователь и ключ идемпотентности обязательны")
         analyzer = self.registry.create(analyzer_name)
         return await self.repository.request(
             submission_id, analyzer.analyzer_id, context,
-            requested_by=requested_by, idempotency_key=idempotency_key,
+            requested_by=requested_by, idempotency_key=idempotency_key, allow_create=allow_create,
         )
