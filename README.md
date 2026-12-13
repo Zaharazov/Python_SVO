@@ -3,7 +3,7 @@
 Проект системы онлайн-школы. 
 В ЛР1 реализованы приём и валидация сдач лабораторных, запуск заменяемых анализаторов. 
 В ЛР2 - анализ сходства кода, поиск кандидатов, оценка качества и производительности. 
-В ЛР3 - ограниченный исполнитель заданий с отменой и тайм-аутами.
+В ЛР3 - ограниченный исполнитель заданий с отменой и тайм-аутами, хранение в PostgreSQL и HTTP API с контролем доступа.
 
 ## Установка
 
@@ -31,7 +31,9 @@ pip install -e ".[dev]"
 pytest
 ```
  
-Ожидаемый результат: `487 passed`.
+Тесты PostgreSQL требуют отдельной базы и переменной `TEST_DATABASE_URL` (см. этап Б ЛР3).
+Без неё эти тесты пропускаются.
+При настроенной `TEST_DATABASE_URL` ожидаемый результат: `591 passed`.
 
 ## Запуск ЛР1
 
@@ -177,7 +179,7 @@ python -m school_lab.jobs.benchmark
 * Статусы: `pending` → `running` → `succeeded`, `failed`, `cancelled` или `timed_out`. Отмена разрешена и из `pending`.
 * Переполнение очереди даёт явный отказ, исходная сдача сохраняется. Политика `collect-errors`: ошибка одного задания не отменяет остальные.
 * При отмене или тайм-ауте статус меняется сразу; слот занят до фактического завершения анализа, поздний результат отбрасывается. Зависший поток принудительно не останавливается, поэтому остановка приложения может ждать его бесконечно.
-* Очередь, задания и отчёты хранятся в памяти и теряются при перезапуске. История и события завершения растут с числом заданий.
+* На этапе А очередь, задания и отчёты хранятся в памяти и теряются при перезапуске. История и события завершения растут с числом заданий.
 
 ## Замеры ЛР3, этап А
 
@@ -201,3 +203,72 @@ ThreadPoolExecutor выбран для выполнения синхронных
 На CPU-нагрузке ускорения не получено, это согласуется с ограничениями GIL и накладными расходами конкурентности. 
 На нагрузке с искусственной задержкой наблюдался небольшой выигрыш за счёт перекрытия ожидания.
 Время зависит от компьютера и его нагрузки.
+
+## Запуск ЛР3, этап Б
+
+Нужен запущенный PostgreSQL. Docker не требуется. При первой настройке в `psql`
+под пользователем `postgres`:
+
+```
+CREATE USER school_lab;
+\password school_lab
+CREATE DATABASE school_lab OWNER school_lab;
+CREATE DATABASE school_lab_test OWNER school_lab;
+```
+
+Далее из корня проекта в PowerShell при активном окружении:
+
+```powershell
+$env:DATABASE_URL = python -c "from getpass import getpass; from sqlalchemy import URL; print(URL.create('postgresql+asyncpg', username='school_lab', password=getpass('school_lab password: '), host='localhost', port=5432, database='school_lab').render_as_string(hide_password=False))"
+python -m alembic upgrade head
+python -m alembic current
+```
+
+Текущая миграция - `0001_initial_storage (head)`.
+
+В `%LOCALAPPDATA%\Python_SVO\auth.json` создаётся локальный файл токенов следующего формата:
+
+```json
+{
+  "credentials": [
+    {"token": "<student-token>", "principal": {"principal_id": "local-student-001", "role": "student", "student_id": "student-001"}},
+    {"token": "<teacher-token>", "principal": {"principal_id": "local-teacher", "role": "teacher", "assignment_ids": ["assignment-01"]}}
+  ]
+}
+```
+
+Для каждого `token` указывается отдельное значение, полученное командой
+`python -c "import secrets; print(secrets.token_urlsafe(32))"`. Если файл уже создан,
+его можно использовать повторно. Файл с токенами остаётся вне репозитория.
+
+```powershell
+$env:AUTH_CONFIG = Join-Path $env:LOCALAPPDATA "Python_SVO\auth.json"
+python -m uvicorn school_lab.api.app:create_app --factory --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Swagger UI - http://127.0.0.1:8000/docs. Через `Authorize` вводится значение токена.
+По умолчанию задание читается из `data/assignments.json`; другой путь задаётся через `ASSIGNMENTS_PATH`.
+
+| Метод | Путь | Назначение |
+|---|---|---|
+| POST | `/submissions` | Приём одной JSON-записи в формате строки `data/submissions.jsonl` |
+| POST | `/submissions/{id}/analysis` | Запуск анализа: `{"analyzer_id":"length"}`, заголовок `Idempotency-Key` |
+| GET | `/jobs/{id}` | Состояние задания |
+| GET | `/submissions/{id}/reports` | Отчёты по сдаче |
+| POST | `/jobs/{id}/cancel` | Отмена задания |
+
+Тесты с PostgreSQL выполняются на отдельной базе во временных схемах, которые удаляются после проверки:
+
+```powershell
+$env:TEST_DATABASE_URL = $env:DATABASE_URL -replace '/school_lab$', '/school_lab_test'
+python -m pytest -q
+```
+
+## Правила хранения и доступа ЛР3, этап Б
+
+* Сдачи, задания и отчёты сохраняются в PostgreSQL. Исходная сдача не перезаписывается; отчёт и статус `succeeded` записываются одной транзакцией.
+* Для одного инициатора (`principal_id`) повтор `Idempotency-Key` с теми же `submission_hash`, `analyzer_id` и `config_hash` возвращает прежнее задание; изменение нагрузки приводит к `409`. Новая попытка требует нового ключа.
+* Студент имеет доступ только к своим сдачам, преподаватель - к назначенным заданиям. Без действительного токена возвращается `401`, для чужого или отсутствующего объекта - одинаковый `404`, при переполнении очереди - `503`.
+* При перезапуске история сохраняется, незавершённые задания не возобновляются: `pending` становится `cancelled`, `running` - `failed` с кодом `interrupted`.
+* Запускается только один экземпляр приложения с одним worker, без `--reload`: очередь и лимит конкурентности локальны, восстановление затрагивает все незавершённые задания в базе.
+* Замеры этапа А относятся к исполнителю в памяти. В этапе Б для каждого синхронного анализа создаётся отдельный пул потоков; PostgreSQL и HTTP API в те замеры не входили.

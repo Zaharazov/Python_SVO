@@ -80,7 +80,7 @@
 
 **Использован Codex (ChatGPT):**
 
-* **Этап А** - ИИ описывает пайплайн для выполнения лабораторной работы. Большинство файлов создавалось на основе черновиков от Codex, которые нужно было дополнить или исправить в соответствии с заданием.
+* **Этапы А и Б** - ИИ описывает пайплайн для выполнения лабораторной работы. Большинство файлов создавалось на основе черновиков от Codex, которые нужно было дополнить или исправить в соответствии с заданием.
 
 ### Этап А
 
@@ -95,3 +95,23 @@
 
 * Отчетная часть - `AI_USAGE.md`
 * Разбор, правки и доработки черновиков Codex
+
+### Этап Б
+
+**Что сделано ИИ:**
+
+* Формирование пайплайна работы
+* Черновики для тестов API - `api_helpers.py`, `test_api_access.py`, `test_api_auth.py`, `test_api_postgresql.py`, `test_api_routes.py`
+* Черновики для тестов заданий - `test_job_requests.py`, `test_jobs.py`, `test_persistent_jobs.py`, `test_persistent_jobs_postgresql.py`
+* Черновики для тестов хранения и миграций - `postgres_helpers.py`, `test_database.py`, `test_migrations.py`, `test_migrations_postgresql.py`, `test_postgres_job_requests.py`, `test_postgres_repositories.py`, `test_storage_models.py`, `test_storage_serialization.py`
+* Черновики основного функционала API и их корректировки - `api/__init__.py`, `api/access.py`, `api/app.py`, `api/auth.py`, `api/routes.py`, `api/schemas.py`
+* Черновики основного функционала заданий и их корректировки - `jobs/persistent.py`, `jobs/repository.py`, `jobs/requests.py`
+* Черновики основного функционала хранения и их корректировки - `storage/__init__.py`, `storage/app.py`, `storage/database.py`, `storage/models.py`, `storage/repositories.py`, `storage/serialization.py`
+* Настройка зависимостей и миграций - `pyproject.toml`, `alembic.ini`, `migrations/env.py`, `migrations/script.py.mako`, `migrations/versions/0001_initial_storage.py`
+* Отчетная часть - `README.md`
+
+**Что сделано мной:**
+
+* Отчетная часть - `AI_USAGE.md`
+* Разбор, правки и доработки черновиков Codex
+* Установка и настройка локальной PostgreSQL, запуск миграций, тестов и проверка HTTP API
