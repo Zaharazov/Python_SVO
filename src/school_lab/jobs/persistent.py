@@ -3,12 +3,12 @@ import math
 from collections import deque
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import Protocol, Self, runtime_checkable
+from typing import Protocol, Self
 
 from ..errors import AnalysisFailure
 from ..models import AnalysisContext, AnalysisReport
 from ..registry import AnalyzerRegistry
-from .adapters import JobAdapter, _wait_for_completion
+from .adapters import ClosableJobAdapter, JobAdapter, _wait_for_completion
 from .models import AnalysisJob, JobStatus
 from .repository import JobError
 from .requests import JobRequestRepository, JobRequestResult, JobRequestService
@@ -23,10 +23,6 @@ class PersistentJobRepository(JobRequestRepository, Protocol):
     async def recover_interrupted(self) -> None: ...
     async def get_report(self, job_id: str) -> AnalysisReport | None: ...
     async def get_error(self, job_id: str) -> JobError | None: ...
-
-@runtime_checkable
-class _ClosableAdapter(Protocol):
-    async def aclose(self) -> None: ...
 
 @dataclass(eq=False, slots=True)
 class _Run:
@@ -220,7 +216,7 @@ class PersistentJobService:
             for identifier in list(self._active):
                 self._runs[identifier].stop.set()
             await asyncio.gather(*list(self._active.values()), return_exceptions=True)
-            if isinstance(self.adapter, _ClosableAdapter):
+            if isinstance(self.adapter, ClosableJobAdapter):
                 await self.adapter.aclose()
         self._raise_errors()
 

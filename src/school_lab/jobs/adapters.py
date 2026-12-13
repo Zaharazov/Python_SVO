@@ -1,13 +1,17 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from types import TracebackType
-from typing import Protocol, Self, TypeVar
+from typing import Protocol, Self, TypeVar, runtime_checkable
 
 from ..analysis_service import AnalysisService
 from ..models import AnalysisContext, AnalysisReport
 
 class JobAdapter(Protocol):
     async def run(self, submission_id: str, analyzer_name: str, context: AnalysisContext) -> AnalysisReport: ...
+
+@runtime_checkable
+class ClosableJobAdapter(JobAdapter, Protocol):
+    async def aclose(self) -> None: ...
 
 T = TypeVar("T")
 
