@@ -15,7 +15,7 @@ from .models import AnalysisJob, JobStatus
 from .failures import FailureKind, classify_failure
 from .repository import JobError
 from .requests import JobRequestRepository, JobRequestResult, JobRequestService
-from .retry import RetryPolicy
+from .retry import RetryPolicy, retry_operation
 
 class PersistentJobRepository(JobRequestRepository, Protocol):
     async def get(self, job_id: str) -> AnalysisJob | None: ...
@@ -141,6 +141,7 @@ class PersistentJobService:
     async def _execute(self, run: _Run) -> None:
         identifier = run.job.job_id
         work: asyncio.Task[AnalysisReport] | None = None
+        saving: asyncio.Task[AnalysisJob] | None = None
         stopped: asyncio.Task[bool] | None = None
         try:
             job = await self.repository.start(identifier)
@@ -149,6 +150,7 @@ class PersistentJobService:
             context = await self.repository.get_context(identifier)
             if run.stop.is_set():
                 return
+            deadline = asyncio.get_running_loop().time() + self.job_timeout
             work = asyncio.create_task(self._analyze(run, context))
             stopped = asyncio.create_task(run.stop.wait())
             done, _ = await asyncio.wait({work, stopped}, timeout=self.job_timeout, return_when=asyncio.FIRST_COMPLETED)
@@ -163,10 +165,21 @@ class PersistentJobService:
             except _AdapterFailure as exc:
                 await self.repository.stop(identifier, JobStatus.FAILED, exc.error)
                 return
-            try:
-                await self.repository.complete_if_running(identifier, report)
-            except (AnalysisFailure, ValueError) as exc:
-                await self.repository.stop(identifier, JobStatus.FAILED, JobError("invalid_report", str(exc)))
+            saving = asyncio.create_task(retry_operation(
+                lambda: self.repository.complete_if_running(identifier, report), self.retry_policy,
+                sleep=self.retry_sleep, random_value=self.retry_random,
+            ))
+            remaining = max(0, deadline - asyncio.get_running_loop().time())
+            done, _ = await asyncio.wait({saving, stopped}, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+            if saving in done:
+                try:
+                    saving.result()
+                except (AnalysisFailure, ValueError):
+                    await self.repository.stop(identifier, JobStatus.FAILED, JobError(
+                        "invalid_report", "Отчёт анализатора не прошёл проверку",
+                    ))
+            elif stopped not in done:
+                await self.repository.stop(identifier, JobStatus.TIMED_OUT, JobError("timeout", "Время анализа истекло"))
         except asyncio.CancelledError:
             await _wait_for_completion(asyncio.create_task(self.repository.stop(identifier, JobStatus.CANCELLED)))
             raise
@@ -179,7 +192,7 @@ class PersistentJobService:
                 raise ExceptionGroup("Ошибка выполнения и сохранения статуса", [exc, failure]) from exc
             raise
         finally:
-            children = [task for task in (work, stopped) if task is not None]
+            children = [task for task in (work, saving, stopped) if task is not None]
             for task in children:
                 if not task.done():
                     task.cancel()

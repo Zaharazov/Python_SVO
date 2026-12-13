@@ -186,6 +186,10 @@ class PostgresJobRepository:
 
     async def _complete(self, session: AsyncSession, row: AnalysisJobRow, report: AnalysisReport) -> AnalysisJob:
         original = job_from_row(row)
+        if original.status == JobStatus.SUCCEEDED:
+            if await session.get(AnalysisReportRow, row.job_id) is None:
+                raise AnalysisFailure("Успешное задание не содержит сохранённого отчёта")
+            return original
         submission = await session.get(SubmissionRow, row.submission_id)
         if submission is None:
             raise KeyError(row.submission_id)
@@ -203,7 +207,7 @@ class PostgresJobRepository:
     async def complete_if_running(self, job_id: str, report: AnalysisReport) -> AnalysisJob:
         async with self.sessions.begin() as session:
             row = await self._locked(session, job_id)
-            if row.status != JobStatus.RUNNING:
+            if row.status not in (JobStatus.RUNNING, JobStatus.SUCCEEDED):
                 return job_from_row(row)
             return await self._complete(session, row, report)
 

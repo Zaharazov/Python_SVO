@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from api_helpers import api_client, auth_configuration
+from crash_helpers import run_crash_worker
 from job_helpers import ControlledJobAdapter
 from postgres_helpers import get_postgres_url, isolated_storage
 from school_lab.analyzers import LengthAnalyzer
@@ -83,5 +84,36 @@ def test_http_postgres_queue_cancel_and_retry(postgres_url: str, raw: dict, cont
                     await asyncio.wait_for(application.service.wait(retry.json()["job_id"]), 10)
                     reports = await client.get("/submissions/sub-100/reports", headers=headers["student"])
                     assert reports.status_code == 200 and len(reports.json()) == 1
+
+    asyncio.run(scenario())
+
+@pytest.mark.parametrize("point", ["before_save", "after_save"])
+def test_http_request_after_process_crash_returns_saved_attempt_without_duplicate(postgres_url, raw, context, tmp_path, point) -> None:
+    async def scenario() -> None:
+        async with isolated_storage(postgres_url) as (sessions, schema):
+            state = await run_crash_worker(schema, raw, context, tmp_path, point)
+            auth, headers = auth_configuration()
+            async with build_persistent_application(sessions) as application:
+                runtime = ApiRuntime(application.submissions, application.repository, application.service,
+                                     auth, {context.assignment.assignment_id: context.assignment})
+                async with api_client(runtime) as (client, _):
+                    url = f"/submissions/{raw['submission_id']}"
+                    result = await client.post(url + "/analysis", json={"analyzer_id": "length"},
+                                               headers={**headers["student"], "Idempotency-Key": "crash-main"})
+                    assert result.status_code == 202
+                    assert result.json()["job_id"] == state["job_id"] and not result.json()["created"]
+                    assert result.json()["status"] == ("failed" if point == "before_save" else "succeeded")
+                    reports = await client.get(url + "/reports", headers=headers["teacher"])
+                    assert reports.status_code == 200
+                    if point == "before_save":
+                        assert result.json()["error"]["code"] == "interrupted" and reports.json() == []
+                    else:
+                        assert len(reports.json()) == 1 and reports.json()[0]["report_id"] == state["report_id"]
+                        again = await client.post(url + "/analysis", json={"analyzer_id": "length"},
+                                                  headers={**headers["student"], "Idempotency-Key": "crash-main"})
+                        assert again.status_code == 202 and not again.json()["created"]
+                        assert (await client.get(url + "/reports", headers=headers["student"])).json() == reports.json()
+                    for role in ("other", "other_teacher"):
+                        assert (await client.get(url + "/reports", headers=headers[role])).status_code == 404
 
     asyncio.run(scenario())

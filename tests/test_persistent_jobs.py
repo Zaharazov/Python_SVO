@@ -500,3 +500,120 @@ def test_attempt_storage_failure_is_not_retried_as_analysis(raw, context, monkey
         assert len(history) == 1 and history[0].error_code == "execution_error"
 
     asyncio.run(scenario())
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_result_save_retry_reuses_computed_report_without_new_analysis(raw, context, monkeypatch, after_commit) -> None:
+    async def scenario() -> None:
+        repository, adapter, service = components(
+            raw, context, retry_policy=RetryPolicy(initial_delay=0, max_delay=0, jitter=0),
+        )
+        original = repository.complete_if_running
+        saved_reports = []
+
+        async def unstable(identifier, report):
+            saved_reports.append(report)
+            if len(saved_reports) == 1:
+                if after_commit:
+                    await original(identifier, report)
+                raise ConnectionError("commit acknowledgement lost")
+            return await original(identifier, report)
+
+        monkeypatch.setattr(repository, "complete_if_running", unstable)
+        adapter.release.set()
+        async with service:
+            request = await submit(service, context, "key")
+            job = await asyncio.wait_for(service.wait(request.job.job_id), 2)
+            assert job.status == JobStatus.SUCCEEDED
+            assert len(saved_reports) == 2 and saved_reports[0] is saved_reports[1]
+            assert adapter.finished == 1
+            attempt, = await repository.attempts(job.job_id)
+            assert attempt.status == JobStatus.SUCCEEDED
+            assert await service.get_error(job.job_id) is None
+
+    asyncio.run(scenario())
+
+@pytest.mark.parametrize("termination", ["cancel", "timeout", "close"])
+def test_result_save_backoff_respects_cancellation_and_job_deadline(raw, context, monkeypatch, termination) -> None:
+    async def scenario() -> None:
+        waiting, never = asyncio.Event(), asyncio.Event()
+
+        async def sleep(delay):
+            waiting.set()
+            await never.wait()
+
+        repository, adapter, service = components(
+            raw, context, timeout=0.1 if termination == "timeout" else 5, retry_sleep=sleep,
+        )
+        writes = 0
+
+        async def unavailable(identifier, report):
+            nonlocal writes
+            writes += 1
+            raise ConnectionError("database unavailable")
+
+        monkeypatch.setattr(repository, "complete_if_running", unavailable)
+        adapter.release.set()
+        async with service:
+            request = await submit(service, context, "key")
+            await asyncio.wait_for(waiting.wait(), 2)
+            if termination == "cancel":
+                await service.cancel(request.job.job_id)
+            elif termination == "close":
+                await service.aclose()
+            job = await asyncio.wait_for(service.wait(request.job.job_id), 2)
+            assert job.status == (JobStatus.TIMED_OUT if termination == "timeout" else JobStatus.CANCELLED)
+            assert writes == 1 and adapter.finished == 1
+            assert await service.get_report(job.job_id) is None
+            attempt, = await repository.attempts(job.job_id)
+            assert attempt.status == job.status
+
+    asyncio.run(scenario())
+
+def test_invalid_report_error_does_not_expose_exception_text(raw, context, monkeypatch) -> None:
+    async def scenario() -> None:
+        repository, adapter, service = components(raw, context)
+        secret = "PRIVATE_SOURCE PRIVATE_TOKEN PRIVATE_PASSWORD"
+
+        async def invalid(identifier, report):
+            raise AnalysisFailure(secret)
+
+        monkeypatch.setattr(repository, "complete_if_running", invalid)
+        adapter.release.set()
+        async with service:
+            request = await submit(service, context, "key")
+            job = await asyncio.wait_for(service.wait(request.job.job_id), 2)
+            assert job.status == JobStatus.FAILED
+            error = await service.get_error(job.job_id)
+            assert error.code == "invalid_report" and "PRIVATE" not in error.message
+            attempt, = await repository.attempts(job.job_id)
+            assert attempt.error_code == "invalid_report" and "PRIVATE" not in attempt.error_message
+            assert await service.get_report(job.job_id) is None
+
+    asyncio.run(scenario())
+
+def test_result_save_retry_exhaustion_is_observable_and_does_not_recompute(raw, context, monkeypatch) -> None:
+    async def scenario() -> None:
+        repository, adapter, service = components(
+            raw, context, retry_policy=RetryPolicy(initial_delay=0, max_delay=0, jitter=0),
+        )
+        writes = 0
+
+        async def unavailable(identifier, report):
+            nonlocal writes
+            writes += 1
+            raise ConnectionError("database unavailable")
+
+        monkeypatch.setattr(repository, "complete_if_running", unavailable)
+        adapter.release.set()
+        await service.__aenter__()
+        request = await submit(service, context, "key")
+        with pytest.raises(ExceptionGroup):
+            await asyncio.wait_for(service.wait(request.job.job_id), 2)
+        with pytest.raises(ExceptionGroup):
+            await service.aclose()
+        assert writes == 3 and adapter.finished == 1
+        assert (await service.get(request.job.job_id)).status == JobStatus.FAILED
+        assert (await service.get_error(request.job.job_id)).code == "execution_error"
+        assert await service.get_report(request.job.job_id) is None
+
+    asyncio.run(scenario())

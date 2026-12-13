@@ -1,7 +1,13 @@
+import asyncio
 import math
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from random import random
+from typing import TypeVar
+
+from .failures import FailureKind, classify_failure
+
+T = TypeVar("T")
 
 @dataclass(frozen=True, slots=True)
 class RetryPolicy:
@@ -34,3 +40,18 @@ class RetryPolicy:
                 raise ValueError("Генератор jitter должен возвращать число от 0 до 1")
             delay = min(self.max_delay, delay + self.jitter * sample)
         return delay
+
+async def retry_operation(
+    operation: Callable[[], Awaitable[T]], policy: RetryPolicy, *,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    random_value: Callable[[], float] = random,
+) -> T:
+    for attempt_no in range(1, policy.max_attempts + 1):
+        try:
+            return await operation()
+        except Exception as error:
+            failure = classify_failure(error)
+            if failure.kind != FailureKind.TRANSIENT or attempt_no == policy.max_attempts:
+                raise
+        await sleep(policy.delay_after(attempt_no, random_value=random_value))
+    raise RuntimeError("Исчерпаны попытки операции")
