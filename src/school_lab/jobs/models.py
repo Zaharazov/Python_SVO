@@ -73,3 +73,13 @@ class AnalysisJob:
         if status == JobStatus.RUNNING:
             return replace(self, status=status, started_at=timestamp)
         return replace(self, status=status, finished_at=timestamp)
+
+@dataclass(frozen=True, slots=True)
+class AnalysisAttempt:
+    job_id: str
+    attempt_no: int
+    status: JobStatus
+    started_at: datetime
+    finished_at: datetime | None = None
+    error_code: str | None = None
+    error_message: str | None = None

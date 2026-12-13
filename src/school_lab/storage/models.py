@@ -57,3 +57,29 @@ class AnalysisReportRow(Base):
     analyzer_version: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     payload: Mapped[dict[str, object]] = mapped_column(JSONB)
+
+class AnalysisAttemptRow(Base):
+    __tablename__ = "analysis_attempts"
+    __table_args__ = (
+        CheckConstraint("attempt_no >= 1", name="ck_analysis_attempts_attempt_no"),
+        CheckConstraint("status <> 'pending'", name="ck_analysis_attempts_started"),
+        CheckConstraint(
+            "(status = 'running' AND finished_at IS NULL) OR "
+            "(status <> 'running' AND finished_at IS NOT NULL AND finished_at >= started_at)",
+            name="ck_analysis_attempts_timestamps",
+        ),
+    )
+
+    job_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("analysis_jobs.job_id", ondelete="RESTRICT"), primary_key=True,
+    )
+    attempt_no: Mapped[int] = mapped_column(Integer, primary_key=True)
+    status: Mapped[JobStatus] = mapped_column(
+        Enum(JobStatus, name="ck_analysis_attempts_status", native_enum=False,
+             values_callable=lambda values: [value.value for value in values],
+             create_constraint=True, validate_strings=True),
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(Text)
+    error_message: Mapped[str | None] = mapped_column(Text)

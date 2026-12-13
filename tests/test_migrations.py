@@ -13,9 +13,10 @@ from school_lab.storage.models import Base
 
 ROOT = Path(__file__).parent.parent
 
-def test_initial_revision_is_the_only_head() -> None:
+def test_attempt_revision_is_the_only_head_and_follows_initial_storage() -> None:
     scripts = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-    assert scripts.get_heads() == ["0001_initial_storage"]
+    assert scripts.get_heads() == ["0002_analysis_attempts"]
+    assert scripts.get_revision("0002_analysis_attempts").down_revision == "0001_initial_storage"
     assert scripts.get_revision("0001_initial_storage").down_revision is None
 
 def test_upgrade_generates_postgresql_sql_without_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -26,6 +27,7 @@ def test_upgrade_generates_postgresql_sql_without_database_url(monkeypatch: pyte
     assert "BEGIN;" in sql and "COMMIT;" in sql
     assert sql.index("CREATE TABLE submissions") < sql.index("CREATE TABLE analysis_jobs")
     assert sql.index("CREATE TABLE analysis_jobs") < sql.index("CREATE TABLE analysis_reports")
+    assert sql.index("CREATE TABLE analysis_jobs") < sql.index("CREATE TABLE analysis_attempts")
     assert "0001_initial_storage" in sql
     assert "JSONB" in sql and "TIMESTAMP WITH TIME ZONE" in sql
     for table in Base.metadata.tables.values():
@@ -36,6 +38,7 @@ def test_downgrade_removes_dependents_before_submissions() -> None:
     output = StringIO()
     command.downgrade(Config(str(ROOT / "alembic.ini"), output_buffer=output), "head:base", sql=True)
     sql = output.getvalue()
+    assert sql.index("DROP TABLE analysis_attempts") < sql.index("DROP TABLE analysis_jobs")
     assert sql.index("DROP TABLE analysis_reports") < sql.index("DROP TABLE analysis_jobs")
     assert sql.index("DROP TABLE analysis_jobs") < sql.index("DROP TABLE submissions")
 

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import func, select
@@ -7,13 +7,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..analyzers import validate_report
 from ..errors import AnalysisFailure, ErrorCode, SubmissionError
 from ..hashing import stable_hash, submission_hash
-from ..jobs.models import AnalysisJob, JobStatus
+from ..jobs.models import AnalysisAttempt, AnalysisJob, JobStatus
 from ..jobs.executor import QueueFullError
 from ..jobs.repository import JobError
 from ..jobs.requests import JobRequestResult
 from ..models import AnalysisContext, AnalysisReport, Submission
 from ..services import Acceptance
-from .models import AnalysisJobRow, AnalysisReportRow, SubmissionRow
+from .models import AnalysisAttemptRow, AnalysisJobRow, AnalysisReportRow, SubmissionRow
 from .serialization import (
     context_from_row, job_from_row, job_to_row, report_from_row, report_to_row,
     submission_from_row, submission_to_row,
@@ -113,6 +113,60 @@ class PostgresJobRepository:
         row.started_at = job.started_at
         row.finished_at = job.finished_at
 
+    @staticmethod
+    async def _close_attempts(
+        session: AsyncSession, job: AnalysisJob, error: JobError | None = None,
+    ) -> None:
+        rows = await session.scalars(select(AnalysisAttemptRow).where(
+            AnalysisAttemptRow.job_id == job.job_id, AnalysisAttemptRow.status == JobStatus.RUNNING,
+        ))
+        for row in rows:
+            row.status = job.status
+            row.finished_at = job.finished_at
+            if error is not None:
+                row.error_code, row.error_message = error.code, error.message
+
+    async def begin_attempt(self, job_id: str, attempt_no: int) -> bool:
+        if type(attempt_no) is not int or attempt_no < 1:
+            raise ValueError("Номер попытки должен быть положительным целым числом")
+        async with self.sessions.begin() as session:
+            job = await self._locked(session, job_id)
+            if job.status != JobStatus.RUNNING:
+                return False
+            previous = await session.scalar(select(AnalysisAttemptRow).where(
+                AnalysisAttemptRow.job_id == job_id,
+            ).order_by(AnalysisAttemptRow.attempt_no.desc()).limit(1))
+            expected = 1 if previous is None else previous.attempt_no + 1
+            if attempt_no != expected or (previous is not None and previous.status == JobStatus.RUNNING):
+                raise ValueError("Предыдущая попытка не завершена либо нарушена нумерация")
+            session.add(AnalysisAttemptRow(
+                job_id=job_id, attempt_no=attempt_no, status=JobStatus.RUNNING, started_at=datetime.now(UTC),
+            ))
+        return True
+
+    async def fail_attempt(self, job_id: str, attempt_no: int, error: JobError) -> None:
+        async with self.sessions.begin() as session:
+            await self._locked(session, job_id)
+            row = await session.get(AnalysisAttemptRow, (job_id, attempt_no))
+            if row is None:
+                raise KeyError((job_id, attempt_no))
+            if row.status == JobStatus.RUNNING:
+                row.status = JobStatus.FAILED
+                row.finished_at = datetime.now(UTC)
+                row.error_code, row.error_message = error.code, error.message
+
+    async def attempts(self, job_id: str) -> list[AnalysisAttempt]:
+        async with self.sessions() as session:
+            if await session.get(AnalysisJobRow, job_id) is None:
+                raise KeyError(job_id)
+            rows = await session.scalars(select(AnalysisAttemptRow).where(
+                AnalysisAttemptRow.job_id == job_id,
+            ).order_by(AnalysisAttemptRow.attempt_no))
+            return [AnalysisAttempt(
+                row.job_id, row.attempt_no, row.status, row.started_at, row.finished_at,
+                row.error_code, row.error_message,
+            ) for row in rows]
+
     async def transition(self, job_id: str, status: JobStatus, *, at: datetime | None = None) -> AnalysisJob:
         if status == JobStatus.SUCCEEDED:
             raise ValueError("Для succeeded требуется complete() с отчётом")
@@ -120,6 +174,8 @@ class PostgresJobRepository:
             row = await self._locked(session, job_id)
             job = job_from_row(row).transition(status, at=at)
             self._apply(row, job)
+            if status not in (JobStatus.PENDING, JobStatus.RUNNING):
+                await self._close_attempts(session, job)
         return job
 
     async def complete(self, job_id: str, report: AnalysisReport) -> AnalysisJob:
@@ -140,6 +196,7 @@ class PostgresJobRepository:
             raise ValueError("Отчёт не соответствует заданию")
         job = original.transition(JobStatus.SUCCEEDED)
         self._apply(row, job)
+        await self._close_attempts(session, job)
         session.add(report_to_row(row.job_id, report))
         return job
 
@@ -170,6 +227,7 @@ class PostgresJobRepository:
                 self._apply(row, job)
                 if error is not None:
                     row.error_code, row.error_message = error.code, error.message
+                await self._close_attempts(session, job, error)
         return job
 
     async def get_context(self, job_id: str) -> AnalysisContext:
@@ -188,6 +246,7 @@ class PostgresJobRepository:
                 job = job.transition(status)
                 self._apply(row, job)
                 row.error_code, row.error_message = error.code, error.message
+                await self._close_attempts(session, job, error)
         return job
 
     async def recover_interrupted(self) -> None:
@@ -200,6 +259,7 @@ class PostgresJobRepository:
                 self._apply(row, job_from_row(row).transition(status))
                 row.error_code = "interrupted"
                 row.error_message = "Попытка прервана перезапуском; повторите анализ с новым ключом"
+                await self._close_attempts(session, job_from_row(row), JobError(row.error_code, row.error_message))
 
     async def fail(self, job_id: str, status: JobStatus, error: JobError) -> AnalysisJob:
         if status not in (JobStatus.FAILED, JobStatus.TIMED_OUT):
@@ -209,6 +269,7 @@ class PostgresJobRepository:
             job = job_from_row(row).transition(status)
             self._apply(row, job)
             row.error_code, row.error_message = error.code, error.message
+            await self._close_attempts(session, job, error)
         return job
 
     async def get_report(self, job_id: str) -> AnalysisReport | None:

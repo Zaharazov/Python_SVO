@@ -25,7 +25,7 @@ def test_submission_json_round_trip_preserves_source_time_and_hash(raw: dict) ->
     assert submission_hash(restored) == row.submission_hash
 
 def test_postgresql_schema_compiles_with_payloads_and_version_links() -> None:
-    assert set(Base.metadata.tables) == {"submissions", "analysis_jobs", "analysis_reports"}
+    assert set(Base.metadata.tables) == {"submissions", "analysis_jobs", "analysis_reports", "analysis_attempts"}
     for table in Base.metadata.sorted_tables:
         sql = str(CreateTable(table).compile(dialect=dialect()))
         assert "CREATE TABLE" in sql

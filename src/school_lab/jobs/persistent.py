@@ -1,7 +1,9 @@
 import asyncio
 import math
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from random import random
 from types import TracebackType
 from typing import Protocol, Self
 
@@ -10,8 +12,10 @@ from ..models import AnalysisContext, AnalysisReport
 from ..registry import AnalyzerRegistry
 from .adapters import ClosableJobAdapter, JobAdapter, _wait_for_completion
 from .models import AnalysisJob, JobStatus
+from .failures import FailureKind, classify_failure
 from .repository import JobError
 from .requests import JobRequestRepository, JobRequestResult, JobRequestService
+from .retry import RetryPolicy
 
 class PersistentJobRepository(JobRequestRepository, Protocol):
     async def get(self, job_id: str) -> AnalysisJob | None: ...
@@ -23,6 +27,13 @@ class PersistentJobRepository(JobRequestRepository, Protocol):
     async def recover_interrupted(self) -> None: ...
     async def get_report(self, job_id: str) -> AnalysisReport | None: ...
     async def get_error(self, job_id: str) -> JobError | None: ...
+    async def begin_attempt(self, job_id: str, attempt_no: int) -> bool: ...
+    async def fail_attempt(self, job_id: str, attempt_no: int, error: JobError) -> None: ...
+
+class _AdapterFailure(Exception):
+    def __init__(self, error: JobError) -> None:
+        super().__init__(error.message)
+        self.error = error
 
 @dataclass(eq=False, slots=True)
 class _Run:
@@ -34,6 +45,9 @@ class PersistentJobService:
     def __init__(
         self, repository: PersistentJobRepository, adapter: JobAdapter, registry: AnalyzerRegistry, *,
         concurrency_limit: int, queue_limit: int, job_timeout: float,
+        retry_policy: RetryPolicy | None = None,
+        retry_sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        retry_random: Callable[[], float] = random,
     ) -> None:
         if type(concurrency_limit) is not int or concurrency_limit < 1:
             raise ValueError("concurrency_limit должен быть положительным")
@@ -43,6 +57,9 @@ class PersistentJobService:
             raise ValueError("job_timeout должен быть конечным положительным числом")
         self.repository = repository
         self.adapter = adapter
+        self.retry_policy = RetryPolicy() if retry_policy is None else retry_policy
+        self.retry_sleep = retry_sleep
+        self.retry_random = retry_random
         self.requests = JobRequestService(repository, registry)
         self.concurrency_limit, self.queue_limit, self.job_timeout = concurrency_limit, queue_limit, job_timeout
         self._waiting: deque[_Run] = deque()
@@ -101,6 +118,26 @@ class PersistentJobService:
         self._active[identifier] = task
         task.add_done_callback(lambda completed: self._done(run, completed))
 
+    async def _analyze(self, run: _Run, context: AnalysisContext) -> AnalysisReport:
+        job = run.job
+        for attempt_no in range(1, self.retry_policy.max_attempts + 1):
+            if run.stop.is_set() or not await self.repository.begin_attempt(job.job_id, attempt_no):
+                raise asyncio.CancelledError
+            if run.stop.is_set():
+                raise asyncio.CancelledError
+            try:
+                return await self.adapter.run(job.submission_id, job.analyzer_id, context)
+            except Exception as exc:
+                failure = classify_failure(exc)
+                error = JobError(failure.code, "Временный отказ анализатора" if
+                                 failure.kind == FailureKind.TRANSIENT else "Ошибка анализатора")
+                await self.repository.fail_attempt(job.job_id, attempt_no, error)
+                if failure.kind != FailureKind.TRANSIENT or attempt_no == self.retry_policy.max_attempts:
+                    code = "adapter_error" if failure.code in {"analysis_error", "unexpected_error"} else failure.code
+                    raise _AdapterFailure(JobError(code, error.message)) from exc
+            await self.retry_sleep(self.retry_policy.delay_after(attempt_no, random_value=self.retry_random))
+        raise RuntimeError("Исчерпаны попытки анализа")
+
     async def _execute(self, run: _Run) -> None:
         identifier = run.job.job_id
         work: asyncio.Task[AnalysisReport] | None = None
@@ -112,7 +149,7 @@ class PersistentJobService:
             context = await self.repository.get_context(identifier)
             if run.stop.is_set():
                 return
-            work = asyncio.create_task(self.adapter.run(job.submission_id, job.analyzer_id, context))
+            work = asyncio.create_task(self._analyze(run, context))
             stopped = asyncio.create_task(run.stop.wait())
             done, _ = await asyncio.wait({work, stopped}, timeout=self.job_timeout, return_when=asyncio.FIRST_COMPLETED)
             if work not in done:
@@ -123,8 +160,8 @@ class PersistentJobService:
                 raise asyncio.CancelledError
             try:
                 report = work.result()
-            except Exception as exc:
-                await self.repository.stop(identifier, JobStatus.FAILED, JobError("adapter_error", str(exc) or type(exc).__name__))
+            except _AdapterFailure as exc:
+                await self.repository.stop(identifier, JobStatus.FAILED, exc.error)
                 return
             try:
                 await self.repository.complete_if_running(identifier, report)
