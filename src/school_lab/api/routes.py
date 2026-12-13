@@ -1,0 +1,105 @@
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+from typing import Annotated, Protocol, cast
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from ..errors import SubmissionError
+from ..jobs.models import AnalysisJob
+from ..jobs.repository import JobError
+from ..jobs.requests import JobRequestResult
+from ..models import AnalysisContext, AnalysisReport, Assignment, Submission
+from ..services import Acceptance
+from .access import AccessService
+from .auth import AuthenticationError, Principal, TokenAuthAdapter
+from .schemas import AnalysisRequest, AnalysisResponse, JobResponse, SubmissionRequest, SubmissionResponse
+
+class SubmissionStore(Protocol):
+    async def get(self, submission_id: str) -> Submission | None: ...
+    async def accept(self, value: Submission) -> Acceptance: ...
+
+class JobStore(Protocol):
+    async def get(self, job_id: str) -> AnalysisJob | None: ...
+    async def reports_for_submission(self, submission_id: str) -> list[AnalysisReport]: ...
+
+class JobService(Protocol):
+    async def submit(self, submission_id: str, analyzer_name: str, context: AnalysisContext, *,
+                     requested_by: str, idempotency_key: str) -> JobRequestResult: ...
+    async def get_error(self, job_id: str) -> JobError | None: ...
+    async def cancel(self, job_id: str) -> AnalysisJob: ...
+
+@dataclass(frozen=True, slots=True)
+class ApiRuntime:
+    submissions: SubmissionStore
+    jobs: JobStore
+    service: JobService
+    auth: TokenAuthAdapter
+    assignments: Mapping[str, Assignment]
+
+    @property
+    def access(self) -> AccessService:
+        return AccessService(self.submissions, self.jobs)
+
+router = APIRouter()
+bearer = HTTPBearer(auto_error=False)
+
+def get_runtime(request: Request) -> ApiRuntime:
+    return cast(ApiRuntime, request.app.state.runtime)
+
+Runtime = Annotated[ApiRuntime, Depends(get_runtime)]
+
+def get_principal(
+    runtime: Runtime, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+) -> Principal:
+    try:
+        return runtime.auth.authenticate(None if credentials is None else credentials.scheme + " " + credentials.credentials)
+    except AuthenticationError:
+        raise HTTPException(401, "Требуется действительный токен", headers={"WWW-Authenticate": "Bearer"}) from None
+
+User = Annotated[Principal, Depends(get_principal)]
+
+@router.post("/submissions", response_model=SubmissionResponse, status_code=201)
+async def submit_submission(payload: SubmissionRequest, response: Response, runtime: Runtime, principal: User) -> SubmissionResponse:
+    value = payload.to_domain()
+    await runtime.access.check_submission_input(principal, value)
+    if value.assignment_id not in runtime.assignments:
+        raise HTTPException(422, "Неизвестное задание")
+    try:
+        accepted = await runtime.submissions.accept(value)
+    except SubmissionError:
+        await runtime.access.submission(principal, value.submission_id)
+        raise
+    if accepted.status == "duplicate":
+        response.status_code = 200
+    return SubmissionResponse(status=accepted.status, submission_id=value.submission_id, submission_hash=accepted.content_hash)
+
+@router.post("/submissions/{submission_id}/analysis", response_model=AnalysisResponse, status_code=202)
+async def analyze_submission(
+    submission_id: str, payload: AnalysisRequest, runtime: Runtime, principal: User,
+    idempotency_key: Annotated[str, Header(min_length=1, pattern=r"\S")],
+) -> AnalysisResponse:
+    value = await runtime.access.submission(principal, submission_id)
+    assignment = runtime.assignments.get(value.assignment_id)
+    if assignment is None:
+        raise HTTPException(422, "Неизвестное задание")
+    context = AnalysisContext(assignment, mode=payload.mode, config_version=payload.config_version)
+    result = await runtime.service.submit(submission_id, payload.analyzer_id, context,
+                                          requested_by=principal.principal_id, idempotency_key=idempotency_key)
+    return AnalysisResponse(**asdict(result.job), error=await runtime.service.get_error(result.job.job_id), created=result.created)
+
+@router.get("/jobs/{job_id}", response_model=JobResponse)
+async def get_job(job_id: str, runtime: Runtime, principal: User) -> JobResponse:
+    job = await runtime.access.job(principal, job_id)
+    return JobResponse.from_job(job, await runtime.service.get_error(job_id))
+
+@router.get("/submissions/{submission_id}/reports", response_model=list[AnalysisReport])
+async def get_reports(submission_id: str, runtime: Runtime, principal: User) -> list[AnalysisReport]:
+    await runtime.access.submission(principal, submission_id)
+    return await runtime.jobs.reports_for_submission(submission_id)
+
+@router.post("/jobs/{job_id}/cancel", response_model=JobResponse)
+async def cancel_job(job_id: str, runtime: Runtime, principal: User) -> JobResponse:
+    await runtime.access.job(principal, job_id)
+    job = await runtime.service.cancel(job_id)
+    return JobResponse.from_job(job, await runtime.service.get_error(job_id))
