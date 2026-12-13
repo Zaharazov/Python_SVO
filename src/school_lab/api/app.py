@@ -13,6 +13,7 @@ from ..storage.app import build_persistent_application
 from ..storage.database import open_database
 from .access import ObjectNotFoundError
 from .auth import TokenAuthAdapter
+from .correlation import CorrelationMiddleware
 from .routes import ApiRuntime, router
 
 @asynccontextmanager
@@ -42,6 +43,7 @@ def create_app(
                 del app.state.runtime
 
     app = FastAPI(title="School Lab", lifespan=lifespan)
+    app.add_middleware(CorrelationMiddleware)
     app.include_router(router)
 
     async def not_found(request: Request, error: Exception) -> JSONResponse:

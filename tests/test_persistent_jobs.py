@@ -1,4 +1,7 @@
 import asyncio
+import io
+import json
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -15,6 +18,7 @@ from school_lab.errors import AnalysisFailure
 from school_lab.jobs.persistent import PersistentJobService
 from school_lab.jobs.repository import InMemoryJobRepository
 from school_lab.jobs.requests import JobRequestResult
+from school_lab.jobs.telemetry import JobJournal, correlation_id
 from school_lab.parser import parse_submission
 from school_lab.registry import AnalyzerRegistry
 
@@ -113,6 +117,7 @@ class MemoryStorage:
 
     async def recover_interrupted(self):
         self.recovered = True
+        return []
 
     async def get_report(self, identifier):
         return self.store.get_report(identifier)
@@ -410,6 +415,9 @@ def test_persistent_retries_stop_at_max_attempts(raw, context) -> None:
             assert job.status == JobStatus.FAILED
             assert len(history) == 3 and all(a.status == JobStatus.FAILED for a in history)
             assert (await service.get_error(job.job_id)).code == "dependency_unavailable"
+            summary = service.summary()
+            assert summary.analysis_retries == 2 and summary.save_retries == 0
+            assert summary.jobs_by_status["failed"] == 1
 
     asyncio.run(scenario())
 
@@ -442,6 +450,8 @@ def test_backoff_is_cancelled_without_starting_another_attempt(raw, context, ter
             history = await repository.attempts(job.job_id)
             assert len(history) == 1 and history[0].status == JobStatus.FAILED
             assert await service.get_report(job.job_id) is None
+
+            assert service.summary().retries == 0
 
     asyncio.run(scenario())
 
@@ -529,6 +539,7 @@ def test_result_save_retry_reuses_computed_report_without_new_analysis(raw, cont
             attempt, = await repository.attempts(job.job_id)
             assert attempt.status == JobStatus.SUCCEEDED
             assert await service.get_error(job.job_id) is None
+            assert service.summary().save_retries == 1 and service.summary().analysis_retries == 0
 
     asyncio.run(scenario())
 
@@ -615,5 +626,102 @@ def test_result_save_retry_exhaustion_is_observable_and_does_not_recompute(raw, 
         assert (await service.get(request.job.job_id)).status == JobStatus.FAILED
         assert (await service.get_error(request.job.job_id)).code == "execution_error"
         assert await service.get_report(request.job.job_id) is None
+
+    asyncio.run(scenario())
+
+def test_job_journal_preserves_original_correlation_and_excludes_private_data(raw, context) -> None:
+    async def scenario() -> None:
+        raw["code"] = "print('PRIVATE_SOURCE')"
+        raw["text"] = "PRIVATE_TEXT"
+        stream = io.StringIO()
+        logger = logging.Logger("isolated persistent jobs", logging.INFO)
+        logger.addHandler(logging.StreamHandler(stream))
+        repository, adapter, service = components(
+            raw, context, journal=JobJournal(logger),
+            retry_policy=RetryPolicy(initial_delay=0, max_delay=0, jitter=0),
+        )
+        calls = 0
+
+        async def flaky(identifier, analyzer, config):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise TransientAnalysisFailure("PRIVATE_TOKEN PRIVATE_PASSWORD")
+            return repository.report
+
+        adapter.run = flaky
+        async with service:
+            token = correlation_id.set("correlation-original")
+            try:
+                request = await submit(service, context, "PRIVATE_KEY")
+            finally:
+                correlation_id.reset(token)
+            await asyncio.wait_for(service.wait(request.job.job_id), 2)
+            repeated = await submit(service, context, "PRIVATE_KEY")
+            assert not repeated.created
+            summary = service.summary()
+            assert summary.jobs_by_status["succeeded"] == sum(summary.jobs_by_status.values()) == 1
+            assert summary.analysis_retries == summary.retries == 1
+            assert summary.duration_ms >= 0
+        assert "PRIVATE" not in stream.getvalue()
+        events = [json.loads(line) for line in stream.getvalue().splitlines()]
+        job_events = [e for e in events if e["job_id"] == request.job.job_id and e["event"] != "request_repeated"]
+        assert {e["correlation_id"] for e in job_events} == {"correlation-original"}
+        started = [e for e in job_events if e["event"] == "attempt_started"]
+        assert [e["attempt_no"] for e in started] == [1, 2]
+        assert all(e["analyzer_version"] == "1.0" for e in started)
+        finished, = [e for e in job_events if e["event"] == "job_finished"]
+        assert finished["status"] == "succeeded" and finished["error_code"] is None
+
+    asyncio.run(scenario())
+
+def test_queued_jobs_keep_their_own_correlation_when_started_by_previous_callback(raw, context) -> None:
+    async def scenario() -> None:
+        stream = io.StringIO()
+        logger = logging.Logger("isolated queued jobs", logging.INFO)
+        logger.addHandler(logging.StreamHandler(stream))
+        _, adapter, service = components(raw, context, journal=JobJournal(logger))
+        identifiers = {}
+        async with service:
+            for name in ("first", "second"):
+                token = correlation_id.set("correlation-" + name)
+                try:
+                    result = await submit(service, context, name)
+                    identifiers[result.job.job_id] = "correlation-" + name
+                finally:
+                    correlation_id.reset(token)
+            adapter.release.set()
+            await asyncio.wait_for(service.join(), 2)
+            assert service.summary().jobs_by_status["succeeded"] == 2
+        events = [json.loads(line) for line in stream.getvalue().splitlines()]
+        started = [e for e in events if e["event"] == "job_started"]
+        assert len(started) == 2
+        assert all(e["correlation_id"] == identifiers[e["job_id"]] for e in started)
+
+    asyncio.run(scenario())
+
+@pytest.mark.parametrize("stage", ["start", "get_context"])
+def test_stale_start_response_cannot_replace_cancelled_status_in_summary(raw, context, monkeypatch, stage) -> None:
+    async def scenario() -> None:
+        repository, adapter, service = components(raw, context)
+        original = getattr(repository, stage)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_start(identifier):
+            snapshot = await original(identifier)
+            entered.set()
+            await release.wait()
+            return snapshot
+
+        monkeypatch.setattr(repository, stage, delayed_start)
+        async with service:
+            request = await submit(service, context, "key")
+            await asyncio.wait_for(entered.wait(), 2)
+            await service.cancel(request.job.job_id)
+            release.set()
+            assert (await asyncio.wait_for(service.wait(request.job.job_id), 2)).status == JobStatus.CANCELLED
+            summary = service.summary()
+            assert summary.jobs_by_status["cancelled"] == 1 and summary.jobs_by_status["running"] == 0
+            assert adapter.started == []
 
     asyncio.run(scenario())

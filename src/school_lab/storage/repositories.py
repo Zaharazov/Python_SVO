@@ -253,7 +253,8 @@ class PostgresJobRepository:
                 await self._close_attempts(session, job, error)
         return job
 
-    async def recover_interrupted(self) -> None:
+    async def recover_interrupted(self) -> list[AnalysisJob]:
+        recovered = []
         async with self.sessions.begin() as session:
             rows = await session.scalars(select(AnalysisJobRow).where(
                 AnalysisJobRow.status.in_([JobStatus.PENDING, JobStatus.RUNNING]),
@@ -264,6 +265,8 @@ class PostgresJobRepository:
                 row.error_code = "interrupted"
                 row.error_message = "Попытка прервана перезапуском; повторите анализ с новым ключом"
                 await self._close_attempts(session, job_from_row(row), JobError(row.error_code, row.error_message))
+                recovered.append(job_from_row(row))
+        return recovered
 
     async def fail(self, job_id: str, status: JobStatus, error: JobError) -> AnalysisJob:
         if status not in (JobStatus.FAILED, JobStatus.TIMED_OUT):

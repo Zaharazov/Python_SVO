@@ -45,13 +45,18 @@ async def retry_operation(
     operation: Callable[[], Awaitable[T]], policy: RetryPolicy, *,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     random_value: Callable[[], float] = random,
+    on_retry: Callable[[int, str], None] | None = None,
 ) -> T:
+    previous_error = ""
     for attempt_no in range(1, policy.max_attempts + 1):
+        if attempt_no > 1 and on_retry is not None:
+            on_retry(attempt_no, previous_error)
         try:
             return await operation()
         except Exception as error:
             failure = classify_failure(error)
             if failure.kind != FailureKind.TRANSIENT or attempt_no == policy.max_attempts:
                 raise
+            previous_error = failure.code
         await sleep(policy.delay_after(attempt_no, random_value=random_value))
     raise RuntimeError("Исчерпаны попытки операции")

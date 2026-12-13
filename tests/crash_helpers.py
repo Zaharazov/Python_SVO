@@ -23,7 +23,10 @@ async def run_crash_worker(schema, raw, context, directory, point):
         f"Crash worker stopped unexpectedly: {process.returncode}; diagnostic: "
         f"{stderr.decode('utf-8', errors='replace').strip()}"
     )
-    assert not stdout and not stderr
+    assert not stdout
+    events = [json.loads(line) for line in stderr.decode("utf-8").splitlines()]
+    assert events and all("job_id" in event and "correlation_id" in event for event in events)
     result = json.loads(state.read_text(encoding="utf-8"))
     assert result["point"] == point and result["calls"] == 2
+    result["events"] = events
     return result
