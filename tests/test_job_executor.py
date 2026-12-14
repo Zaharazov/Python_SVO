@@ -199,6 +199,30 @@ def test_close_cancels_running_and_waiting_jobs_and_rejects_enqueue(requests: li
 
     asyncio.run(scenario())
 
+def test_close_prevents_pending_fast_jobs_from_starting(requests: list, context: AnalysisContext) -> None:
+    async def scenario() -> None:
+        class ImmediateAdapter(ControlledJobAdapter):
+            async def run(self, submission_id: str, analyzer_name: str, context: AnalysisContext) -> AnalysisReport:
+                self.started.append(submission_id)
+                return self.reports[submission_id]
+
+        repository = InMemoryJobRepository()
+        adapter = ImmediateAdapter(requests[0][2], reports={s.submission_id: r for _, s, r in requests})
+        executor = JobExecutor(repository, adapter, concurrency_limit=1, queue_limit=1, job_timeout=5)
+        for job, submission, _ in requests[:2]:
+            executor.enqueue(job, submission, context)
+        await executor.aclose()
+        await executor.join()
+        assert adapter.started == []
+        for job, _, _ in requests[:2]:
+            cancelled = await executor.wait(job.job_id)
+            assert cancelled.status == JobStatus.CANCELLED
+            assert cancelled.started_at is None
+            assert repository.get_report(job.job_id) is None
+
+    asyncio.run(scenario())
+
+
 def test_cancelled_close_waits_for_adapter_cleanup(requests: list, context: AnalysisContext) -> None:
     async def scenario() -> None:
         adapter = adapter_for(requests)

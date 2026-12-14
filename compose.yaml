@@ -1,0 +1,41 @@
+services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: school_lab
+      POSTGRES_USER: school_lab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U school_lab -d school_lab"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  api:
+    build: .
+    init: true
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_DB: school_lab
+      POSTGRES_USER: school_lab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      STUDENT_TOKEN: ${STUDENT_TOKEN:?Set STUDENT_TOKEN}
+      TEACHER_TOKEN: ${TEACHER_TOKEN:?Set TEACHER_TOKEN}
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 15s
+    stop_grace_period: 30s
+
+volumes:
+  postgres_data:

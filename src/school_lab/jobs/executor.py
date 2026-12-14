@@ -148,11 +148,7 @@ class JobExecutor:
         await self._idle.wait()
 
     async def _stop(self) -> None:
-        for request in list(self._waiting):
-            self.cancel(request.job.job_id)
         tasks = list(self._active.values())
-        for identifier in list(self._active):
-            self.cancel(identifier)
         await asyncio.gather(*tasks, return_exceptions=True)
         if isinstance(self.adapter, _ClosableAdapter):
             await self.adapter.aclose()
@@ -161,6 +157,10 @@ class JobExecutor:
     async def aclose(self) -> None:
         self._closed = True
         if self._shutdown is None:
+            for request in list(self._waiting):
+                self.cancel(request.job.job_id)
+            for identifier in list(self._active):
+                self.cancel(identifier)
             self._shutdown = asyncio.create_task(self._stop())
         await _wait_for_completion(self._shutdown)
 

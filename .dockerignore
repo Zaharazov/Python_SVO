@@ -1,0 +1,13 @@
+**
+!Dockerfile
+!pyproject.toml
+!alembic.ini
+!src/
+!src/**
+!migrations/
+!migrations/**
+!data/
+!data/assignments.json
+**/__pycache__/
+**/*.pyc
+**/*.egg-info/
