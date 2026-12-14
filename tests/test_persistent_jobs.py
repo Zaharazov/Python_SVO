@@ -2,6 +2,7 @@ import asyncio
 import io
 import json
 import logging
+import traceback
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -21,6 +22,50 @@ from school_lab.jobs.requests import JobRequestResult
 from school_lab.jobs.telemetry import JobJournal, correlation_id
 from school_lab.parser import parse_submission
 from school_lab.registry import AnalyzerRegistry
+
+@pytest.mark.parametrize("secondary", [False, True])
+def test_full_traceback_does_not_expose_storage_exception_secrets(raw, context, monkeypatch, secondary) -> None:
+    async def scenario() -> None:
+        repository, adapter, service = components(raw, context)
+
+        async def broken_start(identifier):
+            raise RuntimeError("PRIVATE_SOURCE PRIVATE_TOKEN PRIVATE_PASSWORD")
+
+        async def broken_record(identifier, error):
+            raise ConnectionError("PRIVATE_CONNECTION_STRING")
+
+        monkeypatch.setattr(repository, "start", broken_start)
+        if secondary:
+            monkeypatch.setattr(repository, "record_execution_error", broken_record)
+        await service.__aenter__()
+        request = await submit(service, context, "key")
+        with pytest.raises(ExceptionGroup) as failure:
+            await asyncio.wait_for(service.wait(request.job.job_id), 2)
+        rendered = "".join(traceback.format_exception(failure.value))
+        assert "PRIVATE_" not in rendered
+        assert request.job.job_id in rendered
+        with pytest.raises(ExceptionGroup) as closing:
+            await service.aclose()
+        assert "PRIVATE_" not in "".join(traceback.format_exception(closing.value))
+
+    asyncio.run(scenario())
+
+def test_adapter_shutdown_traceback_does_not_expose_private_message(raw, context, monkeypatch) -> None:
+    async def scenario() -> None:
+        _, adapter, service = components(raw, context)
+
+        async def broken_close():
+            raise ConnectionError("PRIVATE_PASSWORD PRIVATE_CONNECTION_STRING")
+
+        monkeypatch.setattr(adapter, "aclose", broken_close, raising=False)
+        await service.__aenter__()
+        with pytest.raises(ExceptionGroup) as failure:
+            await service.aclose()
+        rendered = "".join(traceback.format_exception(failure.value))
+        assert "PRIVATE_" not in rendered
+        assert "dependency_unavailable" in rendered and "shutdown" in rendered
+
+    asyncio.run(scenario())
 
 class MemoryStorage:
     def __init__(self, report):
@@ -282,7 +327,7 @@ def test_cancelled_close_still_waits_for_actual_cleanup(raw: dict, context) -> N
     asyncio.run(scenario())
 
 @pytest.mark.parametrize("after_start", [False, True])
-def test_start_failure_uses_saved_status_and_preserves_original_error(raw: dict, context, monkeypatch, after_start: bool) -> None:
+def test_start_failure_uses_saved_status_and_exposes_safe_error_code(raw: dict, context, monkeypatch, after_start: bool) -> None:
     async def scenario() -> None:
         repository, adapter, service = components(raw, context)
         original_start = repository.start
@@ -299,7 +344,7 @@ def test_start_failure_uses_saved_status_and_preserves_original_error(raw: dict,
             await asyncio.wait_for(service.wait(result.job.job_id), 2)
         assert len(failure.value.exceptions) == 1
         assert isinstance(failure.value.exceptions[0], RuntimeError)
-        assert str(failure.value.exceptions[0]) == "start failure"
+        assert failure.value.exceptions[0].code == "unexpected_error"
         job = await service.get(result.job.job_id)
         assert job.status == (JobStatus.FAILED if after_start else JobStatus.CANCELLED)
         assert (job.started_at is not None) == after_start
@@ -329,7 +374,7 @@ def test_start_and_error_recording_failures_are_both_observable(raw: dict, conte
         with pytest.raises(ExceptionGroup) as failure:
             await asyncio.wait_for(service.wait(result.job.job_id), 2)
         assert failure.value.subgroup(RuntimeError) is not None
-        assert failure.value.subgroup(ConnectionError) is not None
+        assert {error.code for error in failure.value.exceptions} == {"unexpected_error", "dependency_unavailable"}
         assert (await service.get(result.job.job_id)).status == JobStatus.PENDING
         assert adapter.active == 0 and adapter.started == []
         with pytest.raises(ExceptionGroup):

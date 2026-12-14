@@ -19,7 +19,8 @@ async def open_database(url: str | None = None) -> AsyncIterator[Database]:
     parsed = make_url(value)
     if parsed.drivername != "postgresql+asyncpg":
         raise ValueError("Требуется PostgreSQL с драйвером asyncpg")
-    engine = create_async_engine(parsed, pool_pre_ping=True)
+    engine = create_async_engine(parsed, pool_pre_ping=True, hide_parameters=True,
+                                 connect_args={"timeout": 2}, pool_timeout=2)
     try:
         yield Database(engine, async_sessionmaker(engine, expire_on_commit=False))
     finally:

@@ -13,7 +13,7 @@ from ..models import AnalysisContext, AnalysisReport
 from ..registry import AnalyzerRegistry
 from .adapters import ClosableJobAdapter, JobAdapter, _wait_for_completion
 from .models import AnalysisAttempt, AnalysisJob, JobStatus
-from .failures import FailureKind, classify_failure
+from .failures import FailureKind, classify_failure, safe_execution_errors
 from .repository import JobError
 from .requests import JobRequestRepository, JobRequestResult, JobRequestService
 from .retry import RetryPolicy, retry_operation
@@ -163,6 +163,10 @@ class PersistentJobService:
         return JobSummary(counts, round(sum(run.duration_ms for run in self._runs.values()), 3),
                           analysis + saving, analysis, saving)
 
+    @property
+    def ready(self) -> bool:
+        return self._started and not self._closed and not self._errors
+
     async def _stop_run(self, run: _Run, status: JobStatus, error: JobError) -> None:
         run.job = await self.repository.stop(run.job.job_id, status, error)
         run.error_code = None if run.job.status == JobStatus.SUCCEEDED else error.code
@@ -284,7 +288,7 @@ class PersistentJobService:
         if not task.cancelled():
             error = task.exception()
             if isinstance(error, Exception):
-                self._errors.append(error)
+                self._errors.extend(safe_execution_errors(error, run.job.job_id))
         if run.job.status in (JobStatus.SUCCEEDED, JobStatus.CANCELLED):
             run.error_code = None
         self._finished(run)
@@ -342,7 +346,7 @@ class PersistentJobService:
 
     def _raise_errors(self) -> None:
         if self._errors:
-            raise ExceptionGroup("Ошибки сохранения или выполнения заданий", self._errors)
+            raise ExceptionGroup("Ошибки сохранения или выполнения заданий", self._errors) from None
 
     async def join(self) -> None:
         await self._idle.wait()
@@ -366,7 +370,10 @@ class PersistentJobService:
         self._closed = True
         if self._shutdown is None:
             self._shutdown = asyncio.create_task(self._stop())
-        await _wait_for_completion(self._shutdown)
+        try:
+            await _wait_for_completion(self._shutdown)
+        except Exception as error:
+            raise ExceptionGroup("Ошибка остановки исполнителя", safe_execution_errors(error, "shutdown")) from None
 
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None,

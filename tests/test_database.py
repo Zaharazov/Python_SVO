@@ -13,6 +13,7 @@ def test_database_uses_asyncpg_and_creates_independent_sessions_without_connecti
         async with open_database(URL) as database:
             assert database.engine.dialect.name == "postgresql"
             assert database.engine.dialect.driver == "asyncpg"
+            assert database.engine.sync_engine.hide_parameters
             assert database.sessions.kw["expire_on_commit"] is False
             ready = asyncio.Event()
             sessions = []

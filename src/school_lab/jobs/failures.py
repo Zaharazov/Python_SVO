@@ -17,6 +17,19 @@ class Failure:
 class TransientAnalysisFailure(AnalysisFailure):
     pass
 
+class JobExecutionError(RuntimeError):
+    def __init__(self, job_id: str, code: str) -> None:
+        super().__init__(f"job_id={job_id}; error_code={code}")
+        self.job_id = job_id
+        self.code = code
+
+def safe_execution_errors(error: Exception, job_id: str) -> list[Exception]:
+    if isinstance(error, ExceptionGroup):
+        return [safe for child in error.exceptions for safe in safe_execution_errors(child, job_id)]
+    if isinstance(error, JobExecutionError):
+        return [JobExecutionError(error.job_id, error.code)]
+    return [JobExecutionError(job_id, classify_failure(error).code)]
+
 def classify_failure(error: Exception) -> Failure:
     if isinstance(error, SubmissionError):
         return Failure(FailureKind.PERMANENT, error.code.value)

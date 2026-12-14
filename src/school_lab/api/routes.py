@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Annotated, Protocol, cast
 
@@ -36,6 +36,8 @@ class ApiRuntime:
     service: JobService
     auth: TokenAuthAdapter
     assignments: Mapping[str, Assignment]
+    check_database: Callable[[], Awaitable[None]] | None = None
+    executor_ready: Callable[[], bool] | None = None
 
     @property
     def access(self) -> AccessService:
@@ -45,7 +47,11 @@ router = APIRouter()
 bearer = HTTPBearer(auto_error=False)
 
 def get_runtime(request: Request) -> ApiRuntime:
-    return cast(ApiRuntime, request.app.state.runtime)
+    runtime = cast(ApiRuntime, request.app.state.runtime)
+    admission = request.method == "POST" and not request.url.path.endswith("/cancel")
+    if admission and runtime.executor_ready is not None and not runtime.executor_ready():
+        raise HTTPException(503, "Сервис не готов принимать задания")
+    return runtime
 
 Runtime = Annotated[ApiRuntime, Depends(get_runtime)]
 

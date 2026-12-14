@@ -218,7 +218,7 @@ def test_stored_start_failure_is_finished_without_invalid_transition(postgres_ur
                     with pytest.raises(ExceptionGroup) as failure:
                         await asyncio.wait_for(app.service.wait(result.job.job_id), 10)
                     assert len(failure.value.exceptions) == 1
-                    assert str(failure.value.exceptions[0]) == "start failure"
+                    assert failure.value.exceptions[0].code == "unexpected_error"
                     job = await app.service.get(result.job.job_id)
                     assert job.status == (JobStatus.FAILED if after_start else JobStatus.CANCELLED)
                     assert (job.started_at is not None) == after_start

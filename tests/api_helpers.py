@@ -49,6 +49,8 @@ class MemorySubmissions:
         return Acceptance("duplicate" if previous is not None else "accepted", value, submission_hash(value))
 
 class MemoryJobs:
+    ready = True
+
     def __init__(self, submissions):
         self.store = InMemoryJobRepository()
         self.submissions = submissions
