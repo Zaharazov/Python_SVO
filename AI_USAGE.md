@@ -120,7 +120,7 @@
 
 **Использован Codex (ChatGPT):**
 
-* **Этап А** - ИИ описывает пайплайн для выполнения лабораторной работы. Большинство файлов создавалось на основе черновиков от Codex, которые нужно было дополнить или исправить в соответствии с заданием.
+* **Этапы А и Б** - ИИ описывает пайплайн для выполнения лабораторной работы. Большинство файлов создавалось на основе черновиков от Codex, которые нужно было дополнить или исправить в соответствии с заданием.
 
 ### Этап А
 
@@ -135,6 +135,28 @@
 * Черновики основного функционала заданий и их корректировки - `jobs/adapters.py`, `jobs/failures.py`, `jobs/models.py`, `jobs/persistent.py`, `jobs/retry.py`, `jobs/telemetry.py`
 * Черновики основного функционала хранения и их корректировки - `storage/app.py`, `storage/database.py`, `storage/models.py`, `storage/repositories.py`
 * Настройка проверки типов и миграций - `pyproject.toml`, `migrations/versions/0002_analysis_attempts.py`
+* Отчетная часть - `README.md`
+
+**Что сделано мной:**
+
+* Отчетная часть - `AI_USAGE.md`
+* Разбор, правки и доработки черновиков Codex
+
+### Этап Б
+
+**Что сделано ИИ:**
+
+* Формирование пайплайна работы
+* Черновики для тестов API - `api_helpers.py`, `test_api_decisions.py`, `test_api_decisions_postgresql.py`
+* Черновики для тестов решений, хранения и миграций - `test_teacher_decisions.py`, `test_decisions_postgresql.py`, `test_storage_models.py`, `test_migrations.py`, `test_migrations_postgresql.py`
+* Черновики для тестов Docker-запуска - `test_container_entrypoint.py`, `test_compose_integration.py`
+* Доработка тестов исполнителя заданий - `test_job_executor.py`
+* Черновики модели решения преподавателя и их корректировки - `models.py`
+* Черновики основного функционала API и их корректировки - `api/access.py`, `api/app.py`, `api/health.py`, `api/routes.py`, `api/schemas.py`, `api/entrypoint.py`
+* Черновики основного функционала хранения и их корректировки - `storage/models.py`, `storage/repositories.py`
+* Исправление отмены заданий при закрытии исполнителя - `jobs/executor.py`
+* Настройка миграций - `migrations/versions/0003_teacher_decisions.py`
+* Настройка Docker-запуска - `Dockerfile`, `compose.yaml`, `.env.example`, `.dockerignore`, `.gitignore`
 * Отчетная часть - `README.md`
 
 **Что сделано мной:**
