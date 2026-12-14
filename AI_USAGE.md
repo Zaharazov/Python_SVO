@@ -115,3 +115,29 @@
 * Отчетная часть - `AI_USAGE.md`
 * Разбор, правки и доработки черновиков Codex
 * Установка и настройка локальной PostgreSQL, запуск миграций, тестов и проверка HTTP API
+
+## Лабораторная работа 4
+
+**Использован Codex (ChatGPT):**
+
+* **Этап А** - ИИ описывает пайплайн для выполнения лабораторной работы. Большинство файлов создавалось на основе черновиков от Codex, которые нужно было дополнить или исправить в соответствии с заданием.
+
+### Этап А
+
+**Что сделано ИИ:**
+
+* Формирование пайплайна работы
+* Черновики для тестов API - `api_helpers.py`, `test_api_correlation.py`, `test_api_health.py`, `test_api_postgresql.py`, `test_health_postgresql.py`
+* Черновики для тестов заданий и повторов - `test_job_failures.py`, `test_job_retry.py`, `test_job_telemetry.py`, `test_persistent_jobs.py`, `test_persistent_jobs_postgresql.py`, `test_persistent_retries_postgresql.py`
+* Черновики для crash-проверок и сохранения результатов - `crash_helpers.py`, `crash_worker.py`, `test_crash_recovery_postgresql.py`, `test_result_recovery_postgresql.py`
+* Черновики для тестов хранения, миграций и журналов - `test_database.py`, `test_migrations.py`, `test_migrations_postgresql.py`, `test_storage_models.py`, `test_telemetry_postgresql.py`
+* Черновики основного функционала API и их корректировки - `api/app.py`, `api/correlation.py`, `api/health.py`, `api/routes.py`
+* Черновики основного функционала заданий и их корректировки - `jobs/adapters.py`, `jobs/failures.py`, `jobs/models.py`, `jobs/persistent.py`, `jobs/retry.py`, `jobs/telemetry.py`
+* Черновики основного функционала хранения и их корректировки - `storage/app.py`, `storage/database.py`, `storage/models.py`, `storage/repositories.py`
+* Настройка проверки типов и миграций - `pyproject.toml`, `migrations/versions/0002_analysis_attempts.py`
+* Отчетная часть - `README.md`
+
+**Что сделано мной:**
+
+* Отчетная часть - `AI_USAGE.md`
+* Разбор, правки и доработки черновиков Codex
