@@ -26,7 +26,7 @@ def test_postgresql_upgrade_downgrade_and_model_consistency() -> None:
 
     def verify(connection: Connection) -> None:
         assert set(inspect(connection).get_table_names(schema=schema)) == {
-            "submissions", "analysis_jobs", "analysis_reports", "analysis_attempts", "alembic_version",
+            "submissions", "analysis_jobs", "analysis_reports", "analysis_attempts", "teacher_decisions", "alembic_version",
         }
         context = MigrationContext.configure(connection, opts={"compare_type": True})
         assert compare_metadata(context, Base.metadata) == []

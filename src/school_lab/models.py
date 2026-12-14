@@ -1,6 +1,35 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Literal
 from dataclasses import asdict
+
+class DecisionOutcome(StrEnum):
+    NO_ISSUE = "no_issue"
+    NEEDS_CLARIFICATION = "needs_clarification"
+    POLICY_VIOLATION = "policy_violation"
+
+@dataclass(frozen=True, slots=True)
+class TeacherDecision:
+    decision_id: str
+    report_id: str
+    teacher_id: str
+    outcome: DecisionOutcome
+    rationale: str
+    created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def __post_init__(self) -> None:
+        for value in (self.decision_id, self.report_id, self.teacher_id):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError("Идентификаторы решения, отчёта и преподавателя обязательны")
+        if not isinstance(self.outcome, DecisionOutcome):
+            raise ValueError("Недопустимый outcome")
+        if not isinstance(self.rationale, str):
+            raise ValueError("Обоснование должно быть строкой")
+        if self.outcome == DecisionOutcome.POLICY_VIOLATION and not self.rationale.strip():
+            raise ValueError("Для policy_violation требуется непустое обоснование")
+        if not isinstance(self.created_at, datetime) or self.created_at.utcoffset() is None:
+            raise ValueError("Время решения должно содержать часовой пояс")
 
 @dataclass(frozen=True, slots=True)
 class AIDeclaration:

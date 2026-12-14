@@ -11,9 +11,9 @@ from ..jobs.models import AnalysisAttempt, AnalysisJob, JobStatus
 from ..jobs.executor import QueueFullError
 from ..jobs.repository import JobError
 from ..jobs.requests import JobRequestResult
-from ..models import AnalysisContext, AnalysisReport, Submission
+from ..models import AnalysisContext, AnalysisReport, Submission, TeacherDecision
 from ..services import Acceptance
-from .models import AnalysisAttemptRow, AnalysisJobRow, AnalysisReportRow, SubmissionRow
+from .models import AnalysisAttemptRow, AnalysisJobRow, AnalysisReportRow, SubmissionRow, TeacherDecisionRow
 from .serialization import (
     context_from_row, job_from_row, job_to_row, report_from_row, report_to_row,
     submission_from_row, submission_to_row,
@@ -297,3 +297,34 @@ class PostgresJobRepository:
         ).order_by(AnalysisReportRow.created_at, AnalysisReportRow.report_id)
         async with self.sessions() as session:
             return [report_from_row(row) for row in await session.scalars(statement)]
+
+class PostgresDecisionRepository:
+    def __init__(self, sessions: async_sessionmaker[AsyncSession]) -> None:
+        self.sessions = sessions
+
+    @staticmethod
+    def _value(row: TeacherDecisionRow) -> TeacherDecision:
+        return TeacherDecision(row.decision_id, row.report_id, row.teacher_id,
+                               row.outcome, row.rationale, row.created_at)
+
+    async def add(self, value: TeacherDecision) -> None:
+        async with self.sessions.begin() as session:
+            report = await session.scalar(select(AnalysisReportRow).where(AnalysisReportRow.report_id == value.report_id))
+            if report is None:
+                raise KeyError(value.report_id)
+            session.add(TeacherDecisionRow(
+                decision_id=value.decision_id, report_id=value.report_id, teacher_id=value.teacher_id,
+                outcome=value.outcome, rationale=value.rationale, created_at=value.created_at,
+            ))
+
+    async def get(self, decision_id: str) -> TeacherDecision | None:
+        async with self.sessions() as session:
+            row = await session.get(TeacherDecisionRow, decision_id)
+            return None if row is None else self._value(row)
+
+    async def for_report(self, report_id: str) -> list[TeacherDecision]:
+        async with self.sessions() as session:
+            rows = await session.scalars(select(TeacherDecisionRow).where(
+                TeacherDecisionRow.report_id == report_id,
+            ).order_by(TeacherDecisionRow.created_at, TeacherDecisionRow.decision_id))
+            return [self._value(row) for row in rows]

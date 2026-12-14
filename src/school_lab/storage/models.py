@@ -5,6 +5,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from ..jobs.models import JobStatus
+from ..models import DecisionOutcome
 
 class Base(DeclarativeBase):
     pass
@@ -83,3 +84,23 @@ class AnalysisAttemptRow(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_code: Mapped[str | None] = mapped_column(Text)
     error_message: Mapped[str | None] = mapped_column(Text)
+
+class TeacherDecisionRow(Base):
+    __tablename__ = "teacher_decisions"
+    __table_args__ = (
+        CheckConstraint("outcome <> 'policy_violation' OR rationale ~ '[^[:space:]]'",
+                        name="ck_teacher_decisions_rationale"),
+    )
+
+    decision_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    report_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("analysis_reports.report_id", ondelete="RESTRICT"), index=True,
+    )
+    teacher_id: Mapped[str] = mapped_column(Text)
+    outcome: Mapped[DecisionOutcome] = mapped_column(
+        Enum(DecisionOutcome, name="ck_teacher_decisions_outcome", native_enum=False,
+             values_callable=lambda values: [value.value for value in values],
+             create_constraint=True, validate_strings=True),
+    )
+    rationale: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
