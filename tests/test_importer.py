@@ -57,3 +57,24 @@ def test_broken_json_is_reported_and_import_continues(
     assert summary.accepted == ["sub-100", "sub-101"]
     assert [(e["line_no"], e["code"]) for e in summary.errors] == [(2, "invalid_json")]
     assert source.last_closed is True
+
+def test_invalid_example_file_reports_errors_and_continues(
+    adapter: SubmissionAdapter, raw: dict[str, object], tmp_path: Path,
+) -> None:
+    examples = Path(__file__).parent.parent / "data" / "invalid_submissions.jsonl"
+    path = tmp_path / "mixed.jsonl"
+    lines = examples.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join([*lines, json.dumps(raw)]) + "\n", encoding="utf-8")
+    summary = import_source(JSONLSource(path), adapter)
+    assert summary.accepted == ["sub-100"]
+    assert summary.duplicate == []
+    assert [(error["line_no"], error["code"], error["field"]) for error in summary.errors] == [
+        (1, "invalid_json", "json"),
+        (2, "schema_error", "submitted_at"),
+        (3, "schema_error", "student_id"),
+        (4, "schema_error", "unknown"),
+        (5, "schema_error", "code"),
+        (6, "schema_error", "assignment_id"),
+        (7, "schema_error", "ai_declaration"),
+        (8, "unsupported_version", "schema_version"),
+    ]

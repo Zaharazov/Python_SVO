@@ -3,14 +3,31 @@ import platform
 import pstats
 from dataclasses import asdict
 from pathlib import Path
+from typing import Literal, Protocol, TypedDict, cast
 
 from ..hashing import stable_hash
 from .benchmark import _NoCache
 from .configuration import AnalyzerConfig, AssignmentCatalog
 from .features import InvalidSource, source_tokens
+from .models import Submission
 from .repositories import InMemorySubmissionRepository
 from .service import ComparisonService
 from .sources import SubmissionSource
+
+class _ProfileStats(Protocol):
+    stats: dict[tuple[str, int, str], tuple[int, int, float, float, object]]
+    total_calls: int
+    prim_calls: int
+    total_tt: float
+
+class _FunctionProfile(TypedDict):
+    file: str
+    line: int
+    function: str
+    primitive_calls: int
+    calls: int
+    self_seconds: float
+    cumulative_seconds: float
 
 def run_profiling(
     corpus_path: Path, assignments: AssignmentCatalog, config: AnalyzerConfig,
@@ -37,13 +54,14 @@ def run_profiling(
     if not queries or len(set(queries)) != len(queries) or any(q not in corpus or q in invalid_sources for q in queries):
         raise ValueError("Нужны уникальные существующие запросы с корректным Python")
 
-    def template_for(submission):
+    def template_for(submission: Submission) -> str:
         template = assignments.get_template(submission.assignment_id, submission.template_id, submission.template_version)
         return template.source if template is not None else ""
 
     profiles, results = {}, {}
     project_root = Path(__file__).resolve().parent.parent
-    for strategy in ("full", "indexed"):
+    strategies: tuple[Literal["full", "indexed"], ...] = ("full", "indexed")
+    for strategy in strategies:
         service = ComparisonService(
             repository, n=config.shingle_size, evidence_limit=config.evidence_limit,
             implementation_version=config.implementation_version,
@@ -53,8 +71,8 @@ def run_profiling(
         with profiler:
             batch = [service.top_k(query, k=config.top_k, strategy=strategy) for query in queries]
         results[strategy] = batch
-        stats = pstats.Stats(profiler)
-        functions = [
+        stats = cast(_ProfileStats, pstats.Stats(profiler))
+        functions: list[_FunctionProfile] = [
             {"file": filename, "line": line, "function": name,
              "primitive_calls": primitive, "calls": calls,
              "self_seconds": own, "cumulative_seconds": cumulative}

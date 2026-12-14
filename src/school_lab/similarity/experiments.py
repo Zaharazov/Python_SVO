@@ -1,7 +1,7 @@
 import platform
 from dataclasses import asdict
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
@@ -11,7 +11,7 @@ from ..sources import JSONLSource
 from .configuration import AnalyzerConfig, AssignmentCatalog
 from .evaluation import choose_threshold, metrics
 from .features import InvalidSource
-from .models import Identifier
+from .models import Identifier, Submission
 from .repositories import InMemorySubmissionRepository
 from .service import ComparisonService, eligible
 from .sources import SubmissionSource
@@ -55,7 +55,8 @@ def run_experiment(
     )
     if set(split) != {"tuning", "evaluation"}:
         raise ValueError("Нужны части tuning и evaluation")
-    seen_ids, seen_families = set(), set()
+    seen_ids: set[str] = set()
+    seen_families: set[str] = set()
     membership = {}
     for name, part in split.items():
         ids, families = set(part.submission_ids), set(part.family_ids)
@@ -79,13 +80,13 @@ def run_experiment(
             parent = submissions.get(submission.parent_id)
             if parent is None or parent.family_id != submission.family_id or parent.split != submission.split:
                 raise ValueError("Некорректная ссылка на родительскую сдачу")
-    pairs = {"tuning": [], "evaluation": []}
+    pairs: dict[str, list[LabelledPair]] = {"tuning": [], "evaluation": []}
     seen_pairs = set()
-    with JSONLSource(pairs_path).open() as records:
-        for record in records:
-            if record.error is not None:
-                raise ValueError(f"Строка пар {record.line_no}: {record.error}")
-            pair = LabelledPair.model_validate(record.raw)
+    with JSONLSource(pairs_path).open() as pair_records:
+        for pair_record in pair_records:
+            if pair_record.error is not None:
+                raise ValueError(f"Строка пар {pair_record.line_no}: {pair_record.error}")
+            pair = LabelledPair.model_validate(pair_record.raw)
             left, right = submissions.get(pair.left), submissions.get(pair.right)
             if left is None or right is None or not eligible(left, right):
                 raise ValueError("Недопустимая пара или неизвестная сдача")
@@ -103,7 +104,7 @@ def run_experiment(
     if not all(pairs.values()):
         raise ValueError("В каждой части нужны размеченные пары")
 
-    def template_for(submission):
+    def template_for(submission: Submission) -> str:
         template = assignments.get_template(submission.assignment_id, submission.template_id, submission.template_version)
         return template.source if template is not None else ""
 
@@ -112,8 +113,8 @@ def run_experiment(
         implementation_version=config.implementation_version, template_resolver=template_for,
     )
 
-    def score_pairs(name):
-        results = []
+    def score_pairs(name: str) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
         for pair in pairs[name]:
             row = pair.model_dump()
             try:

@@ -5,6 +5,7 @@ import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
+from typing import cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -158,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("Выходной файл не должен совпадать с входным")
             result = run_profiling(args.corpus, load_assignments(args.assignments), load_config(args.config), args.submission_id, args.limit)
             _write_output(args.output, iter([result]))
-            print(json.dumps({"profiler": result["profiler"], "queries": len(result["query_ids"]), "top_k_equivalent": result["top_k_equivalent"]}))
+            print(json.dumps({"profiler": result["profiler"], "queries": len(cast(list[str], result["query_ids"])), "top_k_equivalent": result["top_k_equivalent"]}))
             return 0
         if args.command == "diagnostics":
             if args.output.resolve() == args.evaluation.resolve():
@@ -221,15 +222,15 @@ def main(argv: list[str] | None = None) -> int:
             implementation_version=config.implementation_version, template_resolver=template_for,
         )
         if args.command == "top-k":
-            result = service.top_k(
+            top_k_result = service.top_k(
                 args.submission_id, k=config.top_k if args.k is None else args.k,
                 strategy=args.strategy,
             )
-            summary["comparisons"] = result.comparisons
-            summary["errors"] += sum(issue.status == "invalid_source" for issue in result.issues)
-            row = asdict(result)
+            summary["comparisons"] = top_k_result.comparisons
+            summary["errors"] += sum(issue.status == "invalid_source" for issue in top_k_result.issues)
+            row = asdict(top_k_result)
             row["strategy"] = args.strategy
-            row["query_provenance"] = _provenance(repository, result.query_id)
+            row["query_provenance"] = _provenance(repository, top_k_result.query_id)
             for match in row["matches"]:
                 match["provenance"] = _provenance(repository, match["submission_id"])
             output = iter([row])

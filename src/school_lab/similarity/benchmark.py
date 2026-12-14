@@ -5,12 +5,20 @@ from collections.abc import Sequence
 from itertools import combinations
 from statistics import median
 from time import perf_counter
+from typing import Literal, TypedDict
 
 from .comparison import ComparisonResult
 from .configuration import AnalyzerConfig, AssignmentCatalog
 from .models import Submission
 from .repositories import InMemorySubmissionRepository
 from .service import ComparisonService
+
+class _ScalingRuns(TypedDict):
+    seconds_runs: list[float]
+    peak_bytes_runs: list[int]
+    comparisons_runs: list[int]
+    memory_comparisons_runs: list[int]
+    index_versions: set[str]
 
 class _NoCache:
     def get(self, key: str) -> ComparisonResult | None:
@@ -98,12 +106,13 @@ def run_scaling_benchmark(
     for size in sizes:
         service, identifiers = _prepare(size, config)
         query_id = random.Random(seed).choice(identifiers)
-        runs = {strategy: {"seconds_runs": [], "peak_bytes_runs": [], "comparisons_runs": [],
+        strategies: tuple[Literal["full", "indexed"], ...] = ("full", "indexed")
+        runs: dict[str, _ScalingRuns] = {strategy: {"seconds_runs": [], "peak_bytes_runs": [], "comparisons_runs": [],
                            "memory_comparisons_runs": [], "index_versions": set()}
-                for strategy in ("full", "indexed")}
+                for strategy in strategies}
         results = {}
         for repeat in range(repeats):
-            for strategy in (("full", "indexed") if repeat % 2 == 0 else ("indexed", "full")):
+            for strategy in (strategies if repeat % 2 == 0 else strategies[::-1]):
                 started = perf_counter()
                 result = service.top_k(query_id, k=config.top_k, strategy=strategy)
                 elapsed = perf_counter() - started
@@ -114,7 +123,7 @@ def run_scaling_benchmark(
                 results[strategy] = result
             if results["full"].matches != results["indexed"].matches or results["full"].issues != results["indexed"].issues:
                 raise ValueError("Результаты full и indexed различаются")
-        for strategy in ("full", "indexed"):
+        for strategy in strategies:
             for _ in range(repeats):
                 tracemalloc.start()
                 try:
@@ -128,14 +137,16 @@ def run_scaling_benchmark(
                 runs[strategy]["peak_bytes_runs"].append(peak)
                 runs[strategy]["memory_comparisons_runs"].append(result.comparisons)
                 del memory_service, memory_ids, result
-        for row in runs.values():
-            row["seconds_median"] = median(row["seconds_runs"])
-            row["peak_bytes_median"] = median(row["peak_bytes_runs"])
-            row["index_versions"] = sorted(row["index_versions"])
+        full_median = median(runs["full"]["seconds_runs"])
+        indexed_median = median(runs["indexed"]["seconds_runs"])
         measurements.append({
             "records": size, "query_id": query_id, "eligible_candidates": size - 1,
-            "top_k_equivalent": True, "strategies": runs,
-            "speedup_full_over_indexed": runs["full"]["seconds_median"] / runs["indexed"]["seconds_median"] if runs["indexed"]["seconds_median"] else None,
+            "top_k_equivalent": True,
+            "strategies": {strategy: {**row, "seconds_median": median(row["seconds_runs"]),
+                                      "peak_bytes_median": median(row["peak_bytes_runs"]),
+                                      "index_versions": sorted(row["index_versions"])}
+                           for strategy, row in runs.items()},
+            "speedup_full_over_indexed": full_median / indexed_median if indexed_median else None,
         })
     return {
         "scope": "one_fixed_query_per_corpus; not_all_pairs", "cache": "disabled",

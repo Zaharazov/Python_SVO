@@ -2,15 +2,32 @@ import platform
 from pathlib import Path
 from statistics import median
 from time import perf_counter
+from typing import Literal, TypedDict
 
 from ..hashing import stable_hash
 from .benchmark import _NoCache
 from .configuration import AnalyzerConfig, AssignmentCatalog
 from .features import InvalidSource, features
 from .index import TokenIndex
+from .models import Submission
 from .repositories import InMemorySubmissionRepository
 from .service import ComparisonService, eligible
 from .sources import SubmissionSource
+
+class _PreparedRun(TypedDict):
+    features_seconds: float
+    index_build_seconds: float
+    lookup_filter_seconds: float
+    index_version: str
+
+class _RecallRow(TypedDict):
+    query_id: str
+    reference_ids: list[str]
+    candidate_ids: list[str]
+    retained_count: int
+    reference_count: int
+    lost_ids: list[str]
+    recall: float | None
 
 def run_retrieval_experiment(
     corpus_path: Path, assignments: AssignmentCatalog, config: AnalyzerConfig,
@@ -30,14 +47,14 @@ def run_retrieval_experiment(
             repository.add(submission)
             corpus[submission.submission_id] = submission
 
-    def template_for(submission):
+    def template_for(submission: Submission) -> str:
         template = assignments.get_template(submission.assignment_id, submission.template_id, submission.template_version)
         return template.source if template is not None else ""
 
     templates = {identifier: template_for(s) for identifier, s in corpus.items()}
     corpus_hash = stable_hash({key: value.model_dump() for key, value in corpus.items()})
-    index_config = {"analyzer": config.model_dump(), "templates": templates}
-    prepared_runs = []
+    index_config: dict[str, object] = {"analyzer": config.model_dump(), "templates": templates}
+    prepared_runs: list[_PreparedRun] = []
     selected = {}
     for _ in range(repeats):
         started = perf_counter()
@@ -70,19 +87,20 @@ def run_retrieval_experiment(
             "index_version": index.version,
         })
 
-    def service():
+    def service() -> ComparisonService:
         return ComparisonService(
             repository, n=config.shingle_size, evidence_limit=config.evidence_limit,
             implementation_version=config.implementation_version, template_resolver=template_for,
             cache=_NoCache(),
         )
 
-    durations = {"full": [], "indexed": []}
-    comparison_runs = {"full": [], "indexed": []}
+    durations: dict[str, list[float]] = {"full": [], "indexed": []}
+    comparison_runs: dict[str, list[int]] = {"full": [], "indexed": []}
+    strategies: tuple[Literal["full", "indexed"], ...] = ("full", "indexed")
     index_versions = {}
     for repeat in range(repeats):
         batches = {}
-        for strategy in (("full", "indexed") if repeat % 2 == 0 else ("indexed", "full")):
+        for strategy in (strategies if repeat % 2 == 0 else strategies[::-1]):
             search = service()
             started = perf_counter()
             batch = [search.top_k(query, k=config.top_k, strategy=strategy) for query in queries]
@@ -95,7 +113,7 @@ def run_retrieval_experiment(
                 raise ValueError("Результаты full и indexed различаются")
             index_versions[indexed.query_id] = indexed.index_version
     reference_service = service()
-    recall_rows = []
+    recall_rows: list[_RecallRow] = []
     for query in queries:
         full = reference_service.top_k(query, k=max(1, len(corpus)))
         reference = {m.submission_id for m in full.matches if m.comparison.score is not None and m.comparison.score > 0}
@@ -108,7 +126,7 @@ def run_retrieval_experiment(
             "recall": len(retained) / len(reference) if reference else None,
         })
     references = sum(r["reference_count"] for r in recall_rows)
-    retained = sum(r["retained_count"] for r in recall_rows)
+    retained_total = sum(r["retained_count"] for r in recall_rows)
     full_median, indexed_median = median(durations["full"]), median(durations["indexed"])
     return {
         "schema_version": 1,
@@ -134,7 +152,7 @@ def run_retrieval_experiment(
                         for key in ("features_seconds", "index_build_seconds", "lookup_filter_seconds")},
         },
         "candidate_reference": "eligible_full_scan_candidates_with_score_strictly_greater_than_zero",
-        "candidate_recall": retained / references if references else None,
+        "candidate_recall": retained_total / references if references else None,
         "candidate_recall_rows": recall_rows,
         "invalid_sources": invalid_sources,
     }

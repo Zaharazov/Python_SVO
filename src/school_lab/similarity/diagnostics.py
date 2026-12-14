@@ -1,5 +1,5 @@
 from dataclasses import asdict
-from typing import Literal
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -7,6 +7,18 @@ from ..hashing import stable_hash
 from .comparison import compare_sources
 from .configuration import AnalyzerConfig, AssignmentCatalog
 from .models import Identifier
+
+class _DiagnosticCase(TypedDict):
+    case_id: str
+    derivation_relation: bool
+    template_only: bool
+    left_source: str
+    right_source: str
+    origin: str
+    explanation: str
+    assignment_id: NotRequired[str]
+    provenance: NotRequired[dict[str, dict[str, str | None]]]
+    outcomes: NotRequired[list[dict[str, object]]]
 
 class EvaluationReference(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
@@ -19,7 +31,7 @@ class EvaluationReference(BaseModel):
     corpus_hash: Identifier
     pairs_hash: Identifier
 
-def run_diagnostics(evaluation: dict[str, object]) -> dict[str, object]:
+def run_diagnostics(evaluation: object) -> dict[str, object]:
     reference = EvaluationReference.model_validate(evaluation)
     assignment = reference.assignments.get_assignment("squares")
     if not assignment.templates:
@@ -27,7 +39,7 @@ def run_diagnostics(evaluation: dict[str, object]) -> dict[str, object]:
     template = assignment.templates[0]
     config = reference.analyzer_config
     prefix = template.source.rstrip("\n") + "\n\n"
-    cases = [
+    cases: list[_DiagnosticCase] = [
         {
             "case_id": "derived_restructured", "derivation_relation": True, "template_only": False,
             "left_source": prefix + "def solve(values):\n    return sum(x * x for x in values if x >= 0)\n",
