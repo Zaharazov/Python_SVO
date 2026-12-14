@@ -14,6 +14,7 @@ from ..jobs.failures import FailureKind, classify_failure
 from ..sources import load_assignment
 from ..storage.app import build_persistent_application
 from ..storage.database import open_database
+from ..storage.repositories import PostgresDecisionRepository
 from .access import ObjectNotFoundError
 from .auth import TokenAuthAdapter
 from .correlation import CorrelationMiddleware
@@ -32,7 +33,8 @@ async def configured_runtime() -> AsyncIterator[ApiRuntime]:
             yield ApiRuntime(application.submissions, application.repository, application.service,
                              auth, {assignment.assignment_id: assignment},
                              check_database=lambda: check_database(database.sessions),
-                             executor_ready=lambda: application.service.ready)
+                             executor_ready=lambda: application.service.ready,
+                             decisions=PostgresDecisionRepository(database.sessions))
 
 def create_app(
     *, runtime_factory: Callable[[], AbstractAsyncContextManager[ApiRuntime]] | None = None,

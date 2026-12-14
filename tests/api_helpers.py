@@ -86,8 +86,26 @@ class MemoryJobs:
         reports = [self.store.get_report(job_id) for job_id in self.keys.values()]
         return [r for r in reports if r is not None and r.submission_id == identifier]
 
+    async def get_report_by_id(self, report_id):
+        for job_id in self.keys.values():
+            report = self.store.get_report(job_id)
+            if report is not None and report.report_id == report_id:
+                return report
+        return None
+
+class MemoryDecisions:
+    def __init__(self):
+        self.values = []
+
+    async def add(self, value):
+        self.values.append(value)
+
+    async def for_report(self, report_id):
+        return sorted((v for v in self.values if v.report_id == report_id), key=lambda v: (v.created_at, v.decision_id))
+
 def memory_runtime(context):
     auth, headers = auth_configuration()
     submissions = MemorySubmissions()
     jobs = MemoryJobs(submissions)
-    return ApiRuntime(submissions, jobs, jobs, auth, {context.assignment.assignment_id: context.assignment}), headers
+    return ApiRuntime(submissions, jobs, jobs, auth, {context.assignment.assignment_id: context.assignment},
+                      decisions=MemoryDecisions()), headers

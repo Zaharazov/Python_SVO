@@ -284,6 +284,11 @@ class PostgresJobRepository:
             row = await session.get(AnalysisReportRow, job_id)
             return None if row is None else report_from_row(row)
 
+    async def get_report_by_id(self, report_id: str) -> AnalysisReport | None:
+        async with self.sessions() as session:
+            row = await session.scalar(select(AnalysisReportRow).where(AnalysisReportRow.report_id == report_id))
+            return None if row is None else report_from_row(row)
+
     async def get_error(self, job_id: str) -> JobError | None:
         async with self.sessions() as session:
             row = await session.get(AnalysisJobRow, job_id)

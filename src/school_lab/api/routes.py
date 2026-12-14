@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from typing import Annotated, Protocol, cast
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -9,11 +10,11 @@ from ..errors import SubmissionError
 from ..jobs.models import AnalysisJob
 from ..jobs.repository import JobError
 from ..jobs.requests import JobRequestResult
-from ..models import AnalysisContext, AnalysisReport, Assignment, Submission
+from ..models import AnalysisContext, AnalysisReport, Assignment, Submission, TeacherDecision, DecisionOutcome
 from ..services import Acceptance
 from .access import AccessService
 from .auth import AuthenticationError, Principal, TokenAuthAdapter
-from .schemas import AnalysisRequest, AnalysisResponse, JobResponse, SubmissionRequest, SubmissionResponse
+from .schemas import AnalysisRequest, AnalysisResponse, DecisionRequest, JobResponse, SubmissionRequest, SubmissionResponse
 
 class SubmissionStore(Protocol):
     async def get(self, submission_id: str) -> Submission | None: ...
@@ -22,6 +23,11 @@ class SubmissionStore(Protocol):
 class JobStore(Protocol):
     async def get(self, job_id: str) -> AnalysisJob | None: ...
     async def reports_for_submission(self, submission_id: str) -> list[AnalysisReport]: ...
+    async def get_report_by_id(self, report_id: str) -> AnalysisReport | None: ...
+
+class DecisionStore(Protocol):
+    async def add(self, value: TeacherDecision) -> None: ...
+    async def for_report(self, report_id: str) -> list[TeacherDecision]: ...
 
 class JobService(Protocol):
     async def submit(self, submission_id: str, analyzer_name: str, context: AnalysisContext, *,
@@ -38,10 +44,11 @@ class ApiRuntime:
     assignments: Mapping[str, Assignment]
     check_database: Callable[[], Awaitable[None]] | None = None
     executor_ready: Callable[[], bool] | None = None
+    decisions: DecisionStore | None = None
 
     @property
     def access(self) -> AccessService:
-        return AccessService(self.submissions, self.jobs)
+        return AccessService(self.submissions, self.jobs, self.jobs)
 
 router = APIRouter()
 bearer = HTTPBearer(auto_error=False)
@@ -109,3 +116,20 @@ async def cancel_job(job_id: str, runtime: Runtime, principal: User) -> JobRespo
     await runtime.access.job(principal, job_id)
     job = await runtime.service.cancel(job_id)
     return JobResponse.from_job(job, await runtime.service.get_error(job_id))
+
+@router.post("/reports/{report_id}/decisions", response_model=TeacherDecision, status_code=201)
+async def create_decision(report_id: str, payload: DecisionRequest, runtime: Runtime, principal: User) -> TeacherDecision:
+    await runtime.access.report(principal, report_id, write=True)
+    if runtime.decisions is None:
+        raise HTTPException(503, "Хранилище решений недоступно")
+    decision = TeacherDecision(str(uuid4()), report_id, principal.principal_id,
+                               DecisionOutcome(payload.outcome), payload.rationale)
+    await runtime.decisions.add(decision)
+    return decision
+
+@router.get("/reports/{report_id}/decisions", response_model=list[TeacherDecision])
+async def get_decisions(report_id: str, runtime: Runtime, principal: User) -> list[TeacherDecision]:
+    await runtime.access.report(principal, report_id)
+    if runtime.decisions is None:
+        raise HTTPException(503, "Хранилище решений недоступно")
+    return await runtime.decisions.for_report(report_id)

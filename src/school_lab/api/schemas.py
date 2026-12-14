@@ -2,7 +2,7 @@ from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
 
 from ..jobs.models import AnalysisJob, JobStatus
 from ..jobs.repository import JobError
@@ -10,6 +10,17 @@ from ..schemas import SubmissionInput
 
 Identifier = Annotated[str, StringConstraints(pattern=r"\S")]
 SubmissionRequest = SubmissionInput
+
+class DecisionRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    outcome: Literal["no_issue", "needs_clarification", "policy_violation"]
+    rationale: str = ""
+
+    @model_validator(mode="after")
+    def require_rationale(self) -> "DecisionRequest":
+        if self.outcome == "policy_violation" and not self.rationale.strip():
+            raise ValueError("Для policy_violation требуется непустое обоснование")
+        return self
 
 class AnalysisRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")

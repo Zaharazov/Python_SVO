@@ -8,14 +8,14 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from ..storage.models import AnalysisAttemptRow, AnalysisJobRow, AnalysisReportRow, SubmissionRow
+from ..storage.models import AnalysisAttemptRow, AnalysisJobRow, AnalysisReportRow, SubmissionRow, TeacherDecisionRow
 from .routes import ApiRuntime
 
 router = APIRouter()
 
 async def check_database(sessions: async_sessionmaker[AsyncSession]) -> None:
     async with sessions() as session:
-        for model in (SubmissionRow, AnalysisJobRow, AnalysisReportRow, AnalysisAttemptRow):
+        for model in (SubmissionRow, AnalysisJobRow, AnalysisReportRow, AnalysisAttemptRow, TeacherDecisionRow):
             await session.execute(select(model).limit(0))
 
 @router.get("/health/live")
