@@ -36,7 +36,7 @@ mypy --strict src
 Тесты PostgreSQL требуют отдельной базы и переменной `TEST_DATABASE_URL` (см. этап Б ЛР3).
 Без неё эти тесты пропускаются.
 После последних исправлений без `TEST_DATABASE_URL` проверено: `723 passed, 53 skipped`.
-С настроенной `TEST_DATABASE_URL` ожидается `775 passed, 1 skipped`; полный прогон после этих исправлений ещё не проводился.
+Проверено с `TEST_DATABASE_URL`: `775 passed, 1 skipped`; Docker-тест прошёл отдельно.
 Docker-тест запускается отдельно. `mypy --strict src` проходит без ошибок.
 
 ## Запуск ЛР1
